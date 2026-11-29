@@ -17,6 +17,7 @@ import Foundation
         configuration.connectionProxyDictionary = [:]
         session = URLSession(configuration: configuration)
         socket = session.webSocketTask(with: url)
+        socket.maximumMessageSize = 64 * 1024 * 1024
         socket.resume()
         reader = Task { [weak self] in
             guard let self else { return }

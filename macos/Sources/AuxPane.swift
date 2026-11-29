@@ -292,16 +292,27 @@ struct AuxHTTPResponse {
         while fd >= 0 {
             let client = accept(fd, nil, nil)
             if client < 0 { break }
+            // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the listener; restore blocking mode with timeout.
+            let clientFlags = fcntl(client, F_GETFL, 0)
+            if clientFlags >= 0 { _ = fcntl(client, F_SETFL, clientFlags & ~O_NONBLOCK) }
             var nosig: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosig, socklen_t(MemoryLayout<Int32>.size))
             Task.detached { [router] in
                 defer { Darwin.close(client) }
                 var tv = timeval(tv_sec: 2, tv_usec: 0)
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-                var buffer = [UInt8](repeating: 0, count: 8192)
-                let count = recv(client, &buffer, buffer.count, 0)
-                guard count > 0 else { return }
-                let raw = String(decoding: buffer[0..<count], as: UTF8.self)
+                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                var received = Data()
+                var chunk = [UInt8](repeating: 0, count: 4096)
+                let headerEnd = Data("\r\n\r\n".utf8)
+                while received.count < 16384 {
+                    let count = recv(client, &chunk, chunk.count, 0)
+                    if count <= 0 { break }
+                    received.append(contentsOf: chunk[0..<count])
+                    if received.range(of: headerEnd) != nil { break }
+                }
+                guard !received.isEmpty else { return }
+                let raw = String(decoding: received, as: UTF8.self)
                 let lines = raw.components(separatedBy: "\r\n")
                 guard let first = lines.first else { return }
                 let parts = first.split(separator: " ")

@@ -70,6 +70,7 @@ import Foundation
             "healthy": connected && lastCompatibilityError.isEmpty,
             "connected": connected,
             "compatibilityError": lastCompatibilityError,
+            "lastError": lastError,
             "enabled": enabled,
             "language": text(settings.value["language"]).isEmpty ? "zh-CN" : text(settings.value["language"]),
             "platform": "darwin",
@@ -240,8 +241,19 @@ import Foundation
             _ = try await connection.send("Runtime.enable")
             _ = try await connection.send("Runtime.addBinding", ["name": "__agyPowertoolsNativeHost"])
             _ = try await connection.send("Page.enable")
-            let source = try await connection.evaluate("fetch('/main.js').then(async r=>{if(!r.ok)throw Error('Cannot read native UI bundle');const s=await r.text();if(s.length>33554432)throw Error('Native UI bundle exceeds 32 MB');return s})")
-            let names = try NativeSource.declarations(text(source))
+            let extracted = try await connection.evaluate("""
+                fetch('/main.js').then(async r=>{
+                  if(!r.ok)throw Error('Cannot read native UI bundle');
+                  const s=await r.text();
+                  if(s.length>33554432)throw Error('Native UI bundle exceeds 32 MB');
+                  const set=new Set();
+                  const re=/(?:\\b(?:var|const|let)\\s+|[,;])([A-Za-z_$][\\w$]*)\\s*=/g;
+                  for(const m of s.matchAll(re))set.add(m[1]);
+                  return [...set].sort();
+                })
+                """)
+            let names = (extracted as? [String]) ?? []
+            guard !names.isEmpty else { throw HostError("No native component declarations found") }
             client.names = names
             let injected = try NativeSource.build(origin: origin, names: names, paths: paths, settings: settings, fxRate: fxRate,
                                                   isRemote: client.isRemote, sshHost: client.sshHost)
