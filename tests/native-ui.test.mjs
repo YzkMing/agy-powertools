@@ -2785,23 +2785,24 @@ test('management Page keeps header and tabs sticky on scroll, toggles scrolled b
     refIdx = 0;
     return panels.Page();
   };
+  const bodyChild = page => page.children[1].children.find(c => c?.props?.className === 'pt-body').children[0];
   const reqPage = renderTab('requests');
   assert.equal(reqPage.props['data-sticky-filter'], 'true');
-  const reqComp = reqPage.children[1].children[1].children[0];
+  const reqComp = bodyChild(reqPage);
   stateIdx = 10;
   const reqTree = reqComp.type(reqComp.props);
   assert.match(findByTestId(reqTree, 'agy-requests-filter-bar')?.props?.className || '', /\bpt-filter-bar\b/);
 
   const errPage = renderTab('errors');
   assert.equal(errPage.props['data-sticky-filter'], 'true');
-  const errComp = errPage.children[1].children[1].children[0];
+  const errComp = bodyChild(errPage);
   stateIdx = 20;
   const errTree = errComp.type(errComp.props);
   assert.match(findByTestId(errTree, 'agy-errors-filter-bar')?.props?.className || '', /\bpt-filter-bar\b/);
 
   const ovPage = renderTab('overview');
   assert.equal(ovPage.props['data-sticky-filter'], 'true');
-  const ovComp = ovPage.children[1].children[1].children[0];
+  const ovComp = bodyChild(ovPage);
   stateIdx = 30;
   const ovTree = ovComp.type(ovComp.props);
   assert.match(findByTestId(ovTree, 'agy-overview-filter-bar')?.props?.className || '', /\bpt-filter-bar\b/);
@@ -3401,7 +3402,7 @@ test('Issue #88: exportSettings/importSettings handle downloads, size guards, cr
   const renderSettings = () => {
     stateIdx = 0; refIdx = 0;
     const pageTree = panels.Page();
-    const settingsComp = pageTree.children[1].children[1].children[0];
+    const settingsComp = pageTree.children[1].children.find(c => c?.props?.className === 'pt-body').children[0];
     stateIdx = 20; refIdx = 20;
     return settingsComp.type(settingsComp.props);
   };
@@ -3766,7 +3767,7 @@ test('import validation error codes localize across zh-TW, en, fr, and ja withou
     const renderSettings = () => {
       stateIdx = 0; refIdx = 0;
       const pageTree = panels.Page();
-      const settingsComp = pageTree.children[1].children[1].children[0];
+      const settingsComp = pageTree.children[1].children.find(c => c?.props?.className === 'pt-body').children[0];
       stateIdx = 20; refIdx = 20;
       return settingsComp.type(settingsComp.props);
     };

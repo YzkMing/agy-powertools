@@ -2,6 +2,8 @@
 .backups/
 node_modules/
 dist/
+.build/
+.swiftpm/
 VERIFICATION.md
 scripts/verify-*.mjs
 

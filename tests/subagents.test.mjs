@@ -128,9 +128,10 @@ test('subagent stats sync prioritizes open composer, visible DOM nodes, and runn
   const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   const hostCode = readFileSync(new URL('../lib/native-host.mjs', import.meta.url), 'utf8');
   const sshCode = readFileSync(new URL('../lib/ssh-remote.mjs', import.meta.url), 'utf8');
+  const workerCode = readFileSync(new URL('../lib/remote-worker-runtime.js', import.meta.url), 'utf8');
   // Verify backend batch caps were lifted to 64
   assert.equal(hostCode.includes('.slice(0, 64)'), true);
-  assert.equal(sshCode.includes('.slice(0, 64)'), true);
+  assert.equal((sshCode + workerCode).includes('.slice(0, 64)'), true);
 
   // Build 75 subagents where oldest 0..31 are done, 68..74 are newest (including running #70 and open composer #74)
   const total = 75;

@@ -1,18 +1,21 @@
 #!/bin/sh
 set -eu
 agy_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-agy_mode=install
-if [ "${1-}" = '--uninstall' ]; then agy_mode=uninstall; shift; fi
-agy_runtime=''
-case "$(uname -s)" in
-  Darwin) agy_embedded="${ANTIGRAVITY_USER_DATA_DIR:-$HOME/Library/Application Support/Antigravity}/bin/agy-node" ;;
-  *) agy_embedded="${ANTIGRAVITY_USER_DATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/Antigravity}/bin/agy-node" ;;
-esac
-if command -v node >/dev/null 2>&1; then
-  if [ "$(node -p "Number(process.versions.node.split('.')[0])>22||(Number(process.versions.node.split('.')[0])===22&&Number(process.versions.node.split('.')[1])>=13)" 2>/dev/null)" = true ]; then agy_runtime=$(command -v node); fi
+if [ "$(uname -s)" != Darwin ]; then
+  printf '%s\n' 'This edition supports macOS only.' >&2
+  exit 1
 fi
-if [ -z "$agy_runtime" ] && [ -x "$agy_embedded" ]; then
-  if [ "$("$agy_embedded" -p "Number(process.versions.node.split('.')[0])>22||(Number(process.versions.node.split('.')[0])===22&&Number(process.versions.node.split('.')[1])>=13)" 2>/dev/null)" = true ]; then agy_runtime=$agy_embedded; fi
+if [ "${1-}" = '--uninstall' ]; then
+  shift
+  exec sh "$agy_root/uninstall.sh" "$@"
 fi
-if [ -z "$agy_runtime" ]; then printf '%s\n' 'Install Node.js 22.13 or later, or start Antigravity first.' >&2; exit 1; fi
-exec "$agy_runtime" "$agy_root/scripts/$agy_mode.mjs" "$@"
+agy_host="$agy_root/bin/powertools-host"
+if [ ! -x "$agy_host" ]; then
+  if ! command -v swift >/dev/null 2>&1; then
+    printf '%s\n' 'A source installation requires Xcode Command Line Tools (xcode-select --install).' >&2
+    exit 1
+  fi
+  swift build --package-path "$agy_root" --configuration release --product powertools-host
+  agy_host="$agy_root/.build/release/powertools-host"
+fi
+exec "$agy_host" --install "$@"

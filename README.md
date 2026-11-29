@@ -1,3 +1,7 @@
+> **本分支已新增 macOS Swift 原生版，并将 `install.sh` / `uninstall.sh` 切换到原生宿主。**
+> 本机运行时不依赖 Node，排除实验性 AI 和其他操作系统的本地宿主适配，保留 SSH 远程窗口与 SSH 用量同步。SSH 采集复用远端已有的 Node/agy-node。安装、启动、功能范围和迁移限制见 [macOS 原生版说明](macos/README.md)。
+> 下方保留的是上游跨平台 Node 版说明，不能用其中的 Windows 安装、自动更新或高级 AI 功能描述代替原生版说明。
+
 <div align="center">
   <img src="assets/logo.svg" width="72" height="72" alt="Agy Powertools Logo" />
   <h1>Agy Powertools</h1>
