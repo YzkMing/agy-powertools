@@ -118,7 +118,7 @@ import Darwin
         if let command = command?.trimmingCharacters(in: .whitespacesAndNewlines), command == prefix || command.hasPrefix(prefix + " ") {
             guard kill(pid, SIGTERM) == 0 || errno == ESRCH else { throw HostError("Cannot stop native host") }
         }
-        try fileManager.removeItem(at: file)
+        try? fileManager.removeItem(at: file)
     }
 
     private static func stopLegacyRuntimes(_ paths: Paths) async throws {

@@ -14,6 +14,7 @@ let package = Package(
                 "README.md",
                 "README_EN.md",
                 "assets",
+                "dist",
                 "docs",
                 "hooks.json",
                 "install.ps1",
