@@ -730,4 +730,27 @@ final class PowertoolsHostTests: XCTestCase {
         let cred = Data("{\"id_token_email\":\"alice@example.com\"}".utf8)
         XCTAssertThrowsError(try Keychain.writeVerified(cred, service: "agy-powertools-test-unused", account: "u1", expectedEmail: "bob@example.com"))
     }
+
+    @MainActor func testExternalClientDetectionAndIsolation() throws {
+        let samplePS = """
+          100     1 501 S    Sun Nov 29 22:00:00 2026 /Applications/Antigravity.app/Contents/MacOS/Antigravity
+          105   100 501 S    Sun Nov 29 22:00:01 2026 /usr/local/bin/agy
+          200     1 501 S    Sun Nov 29 22:00:02 2026 /Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE
+          201   200 501 S    Sun Nov 29 22:00:03 2026 /Users/me/.gemini/antigravity/bin/language_server_macos_arm
+          300     1 501 S    Sun Nov 29 22:00:04 2026 /opt/homebrew/bin/agy
+          301   300 501 S    Sun Nov 29 22:00:05 2026 /Users/me/.gemini/antigravity/bin/language_server_macos_arm
+          400     1 501 Z    Sun Nov 29 22:00:06 2026 /opt/homebrew/bin/agy
+          500     1 502 S    Sun Nov 29 22:00:07 2026 /opt/homebrew/bin/agy
+        """
+        let rows = try Installation.parseProcessTable(samplePS)
+
+        // External clients detect standalone IDE (200) and standalone CLI (300),
+        // but NOT Antigravity.app (100), its child agy (105), zombie (400), or other uid (500).
+        let external = Installation.externalClientProcesses(in: rows, appPath: "/Applications/Antigravity.app", uid: 501, selfPID: 999)
+        XCTAssertEqual(Set(external.map(\.pid)), [200, 300])
+
+        // relatedAntigravityProcesses must NOT touch language_server children owned by external IDE (201) or CLI (301)
+        let related = Installation.relatedAntigravityProcesses(in: rows, appPath: "/Applications/Antigravity.app", uid: 501, selfPID: 999)
+        XCTAssertEqual(Set(related.map(\.pid)), [100, 105])
+    }
 }

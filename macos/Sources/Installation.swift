@@ -239,12 +239,16 @@ import Darwin
 
     static func scheduleRelaunch(paths: Paths, request: Object) throws -> Object {
         let app = try sourceApp(paths), id = UUID().uuidString
+        let accountID = text(request["accountId"])
+        if !accountID.isEmpty {
+            try assertNoExternalClients(appPath: app.path)
+        }
         let job = paths.data.appendingPathComponent("native-jobs/\(id).json")
         var payload: Object = [
             "id": id,
             "requestedAt": nowMs(),
             "appPath": app.path,
-            "accountId": text(request["accountId"]),
+            "accountId": accountID,
             "expectedEmail": text(request["expectedEmail"]),
             "expectedHash": text(request["expectedHash"]),
         ]
@@ -305,14 +309,7 @@ import Darwin
         return try parseProcessTable(output)
     }
 
-    static func relatedAntigravityProcesses(
-        in rows: [ProcessRecord],
-        appPath: String,
-        uid: UInt32 = getuid(),
-        selfPID: Int32 = getpid(),
-        tracked: [String: ProcessRecord] = [:]
-    ) -> [ProcessRecord] {
-        // Never include the relaunch worker itself or its temporary child processes (e.g. ps).
+    private static func excludedSelfTree(in rows: [ProcessRecord], selfPID: Int32) -> Set<Int32> {
         var excluded: Set<Int32> = [selfPID]
         var changed = true
         while changed {
@@ -321,10 +318,76 @@ import Darwin
                 excluded.insert(row.pid); changed = true
             }
         }
+        return excluded
+    }
+
+    private static func externalClientTree(in eligible: [ProcessRecord], appPrefix: String) -> (roots: [ProcessRecord], pids: Set<Int32>) {
+        var appTree = Set(eligible.filter { $0.executable.hasPrefix(appPrefix) }.map(\.pid))
+        var changed = true
+        while changed {
+            changed = false
+            for row in eligible where appTree.contains(row.ppid) && !appTree.contains(row.pid) {
+                appTree.insert(row.pid); changed = true
+            }
+        }
+        var roots: [ProcessRecord] = []
+        var extPids = Set<Int32>()
+        for row in eligible where !appTree.contains(row.pid) {
+            let base = URL(fileURLWithPath: row.executable).lastPathComponent
+            let isIDE = row.executable.contains("/Antigravity IDE.app/Contents/")
+            let isCLI = base == "agy" || base == "antigravity"
+            if isIDE || isCLI {
+                roots.append(row)
+                extPids.insert(row.pid)
+            }
+        }
+        changed = true
+        while changed {
+            changed = false
+            for row in eligible where extPids.contains(row.ppid) && !extPids.contains(row.pid) {
+                extPids.insert(row.pid); changed = true
+            }
+        }
+        return (roots, extPids)
+    }
+
+    static func externalClientProcesses(
+        in rows: [ProcessRecord],
+        appPath: String,
+        uid: UInt32 = getuid(),
+        selfPID: Int32 = getpid()
+    ) -> [ProcessRecord] {
+        let excluded = excludedSelfTree(in: rows, selfPID: selfPID)
         let eligible = rows.filter { $0.uid == uid && !$0.isZombie && !excluded.contains($0.pid) }
         let appPrefix = appPath.hasSuffix("/") ? appPath + "Contents/" : appPath + "/Contents/"
+        return externalClientTree(in: eligible, appPrefix: appPrefix).roots
+    }
+
+    private static func assertNoExternalClients(appPath: String) throws {
+        let external = externalClientProcesses(in: try readProcessTable(), appPath: appPath)
+        guard external.isEmpty else {
+            let labels = external.prefix(6).map { row -> String in
+                if row.executable.contains("/Antigravity IDE.app/Contents/") { return "Antigravity IDE (PID \(row.pid))" }
+                return "\(URL(fileURLWithPath: row.executable).lastPathComponent) CLI (PID \(row.pid))"
+            }.joined(separator: ", ")
+            throw HostError("External Antigravity clients are running (\(labels)). Quit Antigravity IDE / agy CLI first before switching accounts.")
+        }
+    }
+
+    static func relatedAntigravityProcesses(
+        in rows: [ProcessRecord],
+        appPath: String,
+        uid: UInt32 = getuid(),
+        selfPID: Int32 = getpid(),
+        tracked: [String: ProcessRecord] = [:]
+    ) -> [ProcessRecord] {
+        // Never include the relaunch worker itself or its temporary child processes (e.g. ps).
+        let excluded = excludedSelfTree(in: rows, selfPID: selfPID)
+        let eligible = rows.filter { $0.uid == uid && !$0.isZombie && !excluded.contains($0.pid) }
+        let appPrefix = appPath.hasSuffix("/") ? appPath + "Contents/" : appPath + "/Contents/"
+        let extPids = externalClientTree(in: eligible, appPrefix: appPrefix).pids
         var selected: [Int32: ProcessRecord] = [:]
-        for row in eligible {
+        for row in eligible where !extPids.contains(row.pid) {
             let base = URL(fileURLWithPath: row.executable).lastPathComponent
             let isAppProc = row.executable.hasPrefix(appPrefix)
             let isDetachedEngine = base.hasPrefix("language_server") && row.executable.localizedCaseInsensitiveContains("antigravity")
@@ -332,10 +395,10 @@ import Darwin
                 selected[row.pid] = row
             }
         }
-        changed = true
+        var changed = true
         while changed {
             changed = false
-            for row in eligible where selected[row.ppid] != nil && selected[row.pid] == nil {
+            for row in eligible where !extPids.contains(row.pid) && selected[row.ppid] != nil && selected[row.pid] == nil {
                 selected[row.pid] = row; changed = true
             }
         }
@@ -383,6 +446,10 @@ import Darwin
         guard abs(nowMs() - number(job["requestedAt"])) < 120000 else { throw HostError("Expired relaunch job") }
         let app = try sourceApp(paths)
         guard text(job["appPath"]) == app.path, let bundleID = Bundle(url: app)?.bundleIdentifier else { throw HostError("Relaunch application mismatch") }
+        let accountID = text(job["accountId"])
+        if !accountID.isEmpty {
+            try assertNoExternalClients(appPath: app.path)
+        }
         // Let the CDP reply reach the UI before asking the application to quit.
         try await Task.sleep(nanoseconds: 700_000_000)
 
@@ -431,7 +498,6 @@ import Darwin
             throw HostError("Antigravity helper processes are still running (\(list)); no credentials were changed")
         }
 
-        let accountID = text(job["accountId"])
         if !accountID.isEmpty {
             let expectedEmail = text(job["expectedEmail"]).lowercased()
             guard validID(accountID), let credential = try Keychain.read(service: "agy-powertools-account", account: accountID),
@@ -440,7 +506,8 @@ import Darwin
             if !expectedHash.isEmpty && Keychain.credentialHashes(credential).credHash != expectedHash {
                 throw HostError("Relaunch credential hash mismatch")
             }
-            // Final check before mutating Keychain in case user reopened Antigravity during authorization prompt.
+            // Final check before mutating Keychain in case user reopened Antigravity or external IDE/CLI.
+            try assertNoExternalClients(appPath: app.path)
             guard try refreshRunning().isEmpty else {
                 throw HostError("Antigravity restarted before credential switch; no credentials were changed")
             }
