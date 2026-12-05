@@ -81,6 +81,10 @@ sh scripts/build-macos.sh
 
 打包产物为 `dist/agy-powertools-macos-<架构>.zip`。代码和发布脚本不会自动签名或公证。
 
+[origin 的 macOS Native CI](https://github.com/YzkMing/agy-powertools/actions/workflows/ci.yml) 在推送到 `main`、向 `main` 提交 PR 或手动触发时运行。CI 分别在 Apple Silicon 和 Intel macOS Runner 上执行 `swift test`，再构建原生发布包。可在成功运行的 Artifacts 中下载 `agy-powertools-macos-arm64` 或 `agy-powertools-macos-x86_64`，产物保留 14 天。
+
+CI 使用 Node.js 24 执行原生注入脚本的回归测试；原生发布包的本机运行仍不依赖 Node.js。CI 仅上传 macOS 原生 ZIP，不生成上游 Node 发布包，也不自动创建 GitHub Release。
+
 Swift 源码在 `macos/Sources/`，资源清单在根目录 `Package.swift`。`lib/session-core.mjs`、`session-pricing.mjs`、`session-markdown.mjs`、`progress-core.mjs`、`request-events.mjs` 和 `pricing-core.mjs` 为共享纯数据模块。
 
 原生资源包含 SSH 采集所需的 Node 数据读取模块及 `remote-worker-runtime.js`，作为远端 Worker 载荷。本机 Swift 只读取并发送这些源码，不执行 Node。原生包仍不包含 AI 后端或 Windows/Linux/WSL 的本地宿主；旧 Node 宿主代码继续保留在仓库中供原版使用。
