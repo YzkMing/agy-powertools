@@ -14,6 +14,69 @@ test('execution snapshot reads native lifecycle only for the requested conversat
   snapshot={...snapshot,turns:[]};assert.equal(context.__agyNativeAdapter.executionState('current'),null);
 });
 
+test('SSH reconnect continues after explicit failures and requests manual reconnect when exhausted', async () => {
+  const calls = [];
+  const sshRemote = {
+    reconnect() { calls.push('reconnect'); return false; },
+    restart() { calls.push('restart'); return { ok: false }; },
+    connect() { calls.push('connect'); return { ok: false }; }
+  };
+  const context = vm.createContext({ sshRemote, document: { querySelector: () => null } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  assert.equal((await adapter.reconnectSshWindow('dev')).manualReconnectRequired, true);
+  assert.deepEqual(calls, ['reconnect', 'restart', 'connect']);
+  sshRemote.restart = () => ({ ok: true });
+  assert.equal((await adapter.reconnectSshWindow('dev')).method, 'sshRemote.restart');
+});
+
+test('SSH reconnect fallback chain covers reload, getState host connect, allowHostConnect false, and location.reload', async () => {
+  const calls = [];
+  let reloaded = 0;
+  let headOk = true;
+  const sshRemote = {
+    reconnect() { calls.push('reconnect'); throw new Error('boom'); },
+    restart() { calls.push('restart'); return false; },
+    reload() { calls.push('reload'); return { ok: true }; },
+    async getState() { calls.push('getState'); return { currentHost: '  state-host  ' }; },
+    connect(host) { calls.push(`connect:${host}`); return { ok: true }; }
+  };
+  const context = vm.createContext({
+    sshRemote,
+    setTimeout: fn => fn(),
+    fetch: async (url, init) => {
+      calls.push(`fetch:${init?.method}:${url}:${init?.cache}`);
+      return { ok: headOk };
+    },
+    location: { reload() { reloaded += 1; } },
+    document: { querySelector: () => null }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1. Falls through thrown reconnect & false restart to sshRemote.reload
+  assert.deepEqual(JSON.parse(JSON.stringify(await adapter.reconnectSshWindow('dev'))), { reconnected: true, method: 'sshRemote.reload' });
+  assert.deepEqual(calls, ['reconnect', 'restart', 'reload']);
+
+  // 2. Falls through reload failure to sshRemote.connect using getState().currentHost when hostHint is blank
+  calls.length = 0;
+  sshRemote.reload = () => { calls.push('reload'); return { ok: false }; };
+  assert.deepEqual(JSON.parse(JSON.stringify(await adapter.reconnectSshWindow(''))), { reconnected: true, method: 'sshRemote.connect' });
+  assert.deepEqual(calls, ['reconnect', 'restart', 'reload', 'getState', 'connect:state-host']);
+
+  // 3. allowHostConnect: false skips sshRemote.connect and falls back to HEAD /main.js + location.reload()
+  calls.length = 0;
+  assert.deepEqual(JSON.parse(JSON.stringify(await adapter.reconnectSshWindow('dev', { allowHostConnect: false }))), { reconnected: true, method: 'location.reload' });
+  assert.equal(reloaded, 1);
+  assert.deepEqual(calls, ['reconnect', 'restart', 'reload', 'fetch:HEAD:/main.js:no-store']);
+
+  // 4. Failed HEAD /main.js does not reload and returns manualReconnectRequired: true
+  calls.length = 0;
+  headOk = false;
+  assert.deepEqual(JSON.parse(JSON.stringify(await adapter.reconnectSshWindow('dev', { allowHostConnect: false }))), { reconnected: false, manualReconnectRequired: true });
+  assert.equal(reloaded, 1);
+});
+
 test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and active subagents',()=>{
   const summaries={
     main:{notFullyIdle:true},
@@ -584,6 +647,155 @@ test('suspendEdit preserves edited text and media across session switch without 
   assert.equal(dom2.inputBox.parentNode, dom2.bottomDock);
   assert.deepEqual(JSON.parse(JSON.stringify(editorState2.parsed)), { root: { text: 'normal-draft' } });
   assert.deepEqual(JSON.parse(JSON.stringify(attachments2)), [{ uri: 'normal.png' }]);
+});
+
+test('Issue #326 gates edit entry, attachment hydration, resume, and every busy submit path', async () => {
+  const calls = [];
+  const feedback = [];
+  const waitMessage = /Wait for the current turn to finish/;
+  let status = 2, waitingSteps = [], releaseFetch;
+  const document = { querySelector: () => null, querySelectorAll: () => mounted, createElement: makeNode };
+  const context = vm.createContext({
+    document, location: { pathname: '/c/other-conversation' },
+    HU: metadata => metadata.index,
+    LN: items => JSON.stringify(items), IJ: (_, json) => makeState(JSON.parse(json)),
+    fetch: () => new Promise(resolve => { releaseFetch = resolve; }),
+    I: { CascadeConfigSchema: {} }, tc: (_, v) => structuredClone(v), Wb: (_, v) => v
+  });
+  const makeState = items => ({ toJSON: () => items, items });
+  const makeText = value => [{ chunk: { case: 'text', value } }];
+  function makeNode() {
+    return {
+      dataset: {}, isConnected: true, children: [], listeners: new Map(), parentNode: null,
+      append(...nodes) { for (const node of nodes) this.insertBefore(node, null); },
+      insertBefore(node, ref) {
+        node.remove();
+        const index = this.children.indexOf(ref);
+        this.children.splice(index < 0 ? this.children.length : index, 0, node);
+        node.parentNode = this;
+      },
+      prepend(node) { this.insertBefore(node, this.children[0]); },
+      addEventListener(type, handler) { this.listeners.set(type, handler); },
+      remove() {
+        if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+        this.parentNode = null;
+      }
+    };
+  }
+  const cascadeId = 'conv-326';
+  const service = {
+    forkConversation() {},
+    async cancelCascadeInvocation() { calls.push('cancel'); },
+    async sendUserCascadeMessage() { calls.push('fallback'); if (failure === 'fallback') throw new Error(failure); }
+  };
+  let failure;
+  const stepHandler = {
+    resolveArtifactUrl: uri => uri,
+    async revertToIndex() { calls.push('revert'); if (failure === 'revert') throw new Error(failure); }
+  };
+  function mountComposer(id, draft, media) {
+    const dock = makeNode(), input = makeNode(), element = makeNode();
+    dock.append(input);
+    const editor = {
+      getEditorState: () => draft,
+      setEditorState: next => { draft = next; }
+    };
+    const box = {
+      lexicalRef: { current: editor }, getMediaAttachments: () => media,
+      setMediaAttachments: next => { media = next; }
+    };
+    const values = [
+      { stepHandler, async sendMessage() { calls.push('send'); if (failure === 'send') throw new Error(failure); } },
+      { cascadeId: id, inputBoxRef: { current: box }, getLexicalEditor: () => editor },
+      { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: id, status: id === cascadeId ? status : 2, waitingSteps }) } } } },
+      service
+    ];
+    input.__reactFiber$fixture = values.reduceRight((rest, value) => ({ tag: 10, memoizedProps: { value }, return: rest }), null);
+    input.closest = selector => selector === '[data-agy-editor-slot]' && input.parentNode?.dataset.agyEditorSlot === '' ? input.parentNode : null;
+    input.querySelector = () => ({ textContent: draft.items[0]?.chunk?.value });
+    const step = { items: makeText('original sent prompt'), media: [] };
+    element.__reactFiber$fixture = { memoizedProps: { cascadeId: id, metadata: { index: 4 }, step }, return: input.__reactFiber$fixture };
+    element.closest = () => ({ querySelector: () => input });
+    return { dock, input, element, editor, box, step, text: () => draft.items[0]?.chunk?.value };
+  }
+  const original = mountComposer(cascadeId, makeState(makeText('bottom draft')), [{ uri: 'bottom.png' }]);
+  const unrelated = mountComposer('other-conversation', makeState(makeText('unrelated')), []);
+  let mounted = [original.input, unrelated.input];
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  const begin = fixture => adapter.beginEdit(fixture.element, { onFeedback: message => feedback.push(message) });
+
+  await assert.rejects(begin(original), waitMessage);
+  status = 1;
+  waitingSteps = [{}];
+  await assert.rejects(begin(original), waitMessage);
+  waitingSteps = [];
+  original.step.media = [{ uri: 'https://local.test/attachment' }];
+  const loading = begin(original);
+  assert.equal(original.text(), 'bottom draft');
+  status = 2;
+  releaseFetch({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) });
+  await assert.rejects(loading, waitMessage);
+  assert.equal(original.input.parentNode, original.dock);
+  assert.equal(original.box.getMediaAttachments()[0].uri, 'bottom.png');
+  original.step.media = [];
+
+  status = 1;
+  const edit = await begin(original);
+  original.editor.setEditorState(makeState(makeText('edited text')));
+  original.box.setMediaAttachments([{ uri: 'edited.png' }]);
+  status = 4;
+  for (const [type, selector] of [['click', 'send-button'], ['keydown', 'contenteditable']]) {
+    let prevented = false, stopped = false;
+    edit.inlineHost.listeners.get(type)({
+      key: 'Enter', target: { closest: value => value.includes(selector) ? {} : null },
+      preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }
+    });
+    assert.ok(prevented && stopped, type);
+  }
+  await service.sendUserCascadeMessage({ cascadeId, items: makeText('edited text') });
+  assert.equal(feedback.length, 3);
+  assert.ok(feedback.every(message => waitMessage.test(message)));
+  assert.deepEqual(calls, []);
+  assert.equal(adapter.pendingEdit, edit);
+
+  original.dock.isConnected = false;
+  adapter.suspendEdit();
+  assert.equal(original.input.parentNode, edit.inlineHost);
+  assert.equal(edit.inlineHost.parentNode, original.element);
+  adapter.retryComposerRecoveries();
+  assert.equal(original.input.parentNode, edit.inlineHost);
+  assert.equal(unrelated.text(), 'unrelated');
+  const remounted = mountComposer(cascadeId, makeState(makeText('')), []);
+  mounted = [unrelated.input, remounted.input, original.input];
+  adapter.retryComposerRecoveries();
+  assert.equal(edit.inlineHost.parentNode, null);
+  assert.equal(remounted.text(), 'bottom draft');
+  assert.equal(remounted.box.getMediaAttachments()[0].uri, 'bottom.png');
+  assert.equal(adapter.resumeEdit(remounted.element), null);
+  status = 1;
+  assert.ok(adapter.resumeEdit(remounted.element));
+  assert.equal(remounted.text(), 'edited text');
+  assert.equal(remounted.box.getMediaAttachments()[0].uri, 'edited.png');
+
+  failure = 'revert';
+  const payload = { cascadeId, items: makeText('edited text'), media: [{ uri: 'edited.png' }] };
+  await assert.rejects(service.sendUserCascadeMessage(payload), /revert/);
+  assert.deepEqual(calls, ['revert']);
+  assert.match(feedback.at(-1), /Could not revert/);
+  assert.equal(remounted.text(), 'bottom draft');
+  assert.ok(adapter.resumeEdit(remounted.element));
+  failure = 'send';
+  adapter.pendingEdit.inlineHost.listeners.get('click')({
+    target: { closest: selector => selector.includes('send-button') ? {} : null },
+    preventDefault() {}, stopPropagation() {}
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['revert', 'revert', 'send']);
+  assert.match(feedback.at(-1), /Could not send/);
+  assert.equal(remounted.input.parentNode, remounted.dock);
+  assert.equal(remounted.text(), 'edited text');
+  assert.equal(remounted.box.getMediaAttachments()[0].uri, 'edited.png');
 });
 
 test('context override reaches the native config resolver and restores the default without mutating base config', () => {
@@ -1184,7 +1396,6 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   assert.equal(removedAttr, 'data-agy-editing-target');
   assert.equal(inputBox.parentNode, bottomDock);
   assert.deepEqual(JSON.parse(JSON.stringify(events)), [
-    ['cancel', 'conv-initial-58'],
     ['revert', 'conv-initial-58', 1, { conversationOnly: true }],
     ['sendMessage', 'conv-initial-58', 'edited initial prompt', 'edit']
   ]);
@@ -1206,7 +1417,6 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   await new Promise(r => setImmediate(r));
   assert.equal(adapter.pendingEdit, null);
   assert.deepEqual(JSON.parse(JSON.stringify(events)), [
-    ['cancel', 'conv-initial-58'],
     ['revert', 'conv-initial-58', 1, { conversationOnly: true }],
     ['sendMessage', 'conv-initial-58', 'second click edit', 'edit']
   ]);
@@ -1228,7 +1438,6 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   await new Promise(r => setImmediate(r));
   assert.equal(adapter.pendingEdit, null);
   assert.deepEqual(JSON.parse(JSON.stringify(events)), [
-    ['cancel', 'conv-initial-58'],
     ['revert', 'conv-initial-58', 1, { conversationOnly: true }],
     ['sendMessage', 'conv-initial-58', 'cmd enter edit', 'edit']
   ]);
@@ -1262,7 +1471,7 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   assert.equal(plainPrevented, false, 'plain Enter must pass through for newline when sendWithModEnter is true');
   assert.ok(adapter.pendingEdit, 'inline edit must stay active after plain Enter in mod-enter mode');
 
-  // External run auto-cancel restores original draft & attachments
+  // Canceling the edit restores the original draft and attachments
   currentMedia = [{ name: 'edited-msg.png' }];
   adapter.cancelEdit({ restoreDraft: true });
   assert.equal(adapter.pendingEdit, null);
@@ -1288,7 +1497,6 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   assert.equal(ctrlPrevented, true);
   assert.equal(adapter.pendingEdit, null);
   assert.deepEqual(JSON.parse(JSON.stringify(events)), [
-    ['cancel', 'conv-initial-58'],
     ['revert', 'conv-initial-58', 1, { conversationOnly: true }],
     ['sendMessage', 'conv-initial-58', 'ctrl enter in mod mode', 'edit']
   ]);
@@ -1370,4 +1578,216 @@ test('runtime option setters survive early boot before conversation service moun
   );
 
   adapter.dispose();
+});
+
+test('Issue #289: executionState tags /btw side questions separately from real subagents while preserving runningConversationIds and runningConversations (#252/#272)', () => {
+  const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const summaries = {
+    main: { status: 1, summary: 'Main chat', notFullyIdle: true, lastModifiedTime: { seconds: 100 } }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {} };
+  const storeFiber = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
+  let mainSnap = {
+    conversationId: 'main',
+    status: 1,
+    turns: [{ startStepIndex: 0 }],
+    executorMetadata: { terminationReason: 4 }
+  };
+  const mainInput = {
+    '__reactFiber$main': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => mainSnap } } } } },
+      return: storeFiber
+    }
+  };
+  let sqSnap = { conversationId: 'sq-dom', status: 2, turns: [{ startStepIndex: 0 }] };
+  const sqProvider = { getState: () => sqSnap };
+  const sqDomInput = {
+    closest: sel => sel === '[data-testid="side-question-tab-conversation"]' ? {} : null,
+    '__reactFiber$sq': {
+      tag: 0,
+      memoizedProps: { conversationId: 'sq-dom', parentConversationId: 'main' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { agentStateProvider: sqProvider } },
+        return: storeFiber
+      }
+    }
+  };
+  const anonSqInput = {
+    closest: sel => sel === '[data-testid="side-question-tab-conversation"]' ? {} : null,
+    '__reactFiber$anonSq': {
+      tag: 0,
+      memoizedProps: { parentCascadeId: 'main', isRunning: true },
+      return: storeFiber
+    }
+  };
+  let mountedInputs = [mainInput, sqDomInput];
+  const context = vm.createContext({
+    location: { pathname: '/c/main' },
+    document: {
+      querySelector: () => mainInput,
+      querySelectorAll: sel => (sel.includes('Message input') || sel.includes('agent-input-box')) ? mountedInputs : []
+    }
+  });
+  vm.runInContext(source, context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1. Mounted DOM /btw side question only (even with main summary notFullyIdle: true)
+  let exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.status, 1);
+  assert.equal(exec.notFullyIdle, true);
+  assert.equal(exec.hasOnlySideQuestions, true);
+  assert.deepEqual(exec.activeSubagents, [{ title: 'Side question', status: 'running', isSideQuestion: true }]);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main', 'sq-dom']);
+  let running = JSON.parse(JSON.stringify(adapter.runningConversations()));
+  assert.deepEqual(running.map(item => [item.id, item.status, item.activeSubagents]), [['main', 'running', 1]]);
+
+  // 2. Detached background /btw side question (DOM input unmounted) still stays tagged & tracked (#252/#272)
+  mountedInputs = [mainInput];
+  exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.hasOnlySideQuestions, true);
+  assert.deepEqual(exec.activeSubagents, [{ title: 'Side question', status: 'running', isSideQuestion: true }]);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main', 'sq-dom']);
+
+  // 3. Real subagent running alongside /btw clears hasOnlySideQuestions and leaves real subagent untagged
+  summaries['sub-real'] = {
+    parentConversationId: 'main',
+    nestingDepth: 1,
+    status: 2,
+    trajectoryMetadata: { subagentSpec: { role: 'Codebase Researcher' } }
+  };
+  exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.hasOnlySideQuestions, undefined);
+  assert.deepEqual(exec.activeSubagents, [
+    { title: 'Side question', status: 'running', isSideQuestion: true },
+    { title: 'Codebase Researcher', status: 'running' }
+  ]);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main', 'sq-dom', 'sub-real']);
+
+  // 4. Side question finishes, real subagent remains active -> clean activeSubagents without side-question flags
+  sqSnap = { conversationId: 'sq-dom', status: 1, turns: [{ startStepIndex: 0 }] };
+  exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.hasOnlySideQuestions, undefined);
+  assert.deepEqual(exec.activeSubagents, [{ title: 'Codebase Researcher', status: 'running' }]);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main', 'sub-real']);
+
+  // 5. Redux-only /btw side question (trajectoryType=22 + baseTrajectoryIdentifier, no DOM composer)
+  delete summaries['sub-real'];
+  summaries['sq-redux'] = {
+    trajectoryType: 22,
+    baseTrajectoryIdentifier: { identifier: { case: 'cascadeId', value: 'main' } },
+    status: 2,
+    summary: 'Quick question'
+  };
+  exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.hasOnlySideQuestions, true);
+  assert.deepEqual(exec.activeSubagents, [{ title: 'Quick question', status: 'running', isSideQuestion: true }]);
+  assert.equal(adapter.subagents('main').find(s => s.id === 'sq-redux')?.isSideQuestion, true);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main', 'sq-redux']);
+
+  // 6. Anonymous DOM /btw side question (no cascadeId yet) still sets hasOnlySideQuestions while tracking main
+  delete summaries['sq-redux'];
+  mountedInputs = [mainInput, anonSqInput];
+  exec = JSON.parse(JSON.stringify(adapter.executionState('main')));
+  assert.equal(exec.hasOnlySideQuestions, true);
+  assert.equal(exec.activeSubagents, undefined);
+  assert.deepEqual([...adapter.runningConversationIds()].sort(), ['main']);
+
+  adapter.dispose();
+});
+
+
+test('auto-commit sends bypass Powertools overrides and stay out of conversation activity', async () => {
+  const calls = [];
+  const nativeResult = Promise.resolve('sent');
+  const base = Object.freeze({ checkpointConfig: { maxTokenLimit: 42 } });
+  const summaries = {
+    'auto-commit': { status: 2, trajectoryMetadata: { trajectoryType: 23 } },
+    normal: { status: 2, trajectoryType: 1 }
+  };
+  const service = {
+    store: { getState: () => ({ trajectorySummaries: { summaries } }), dispatch() {} },
+    forkConversation() {},
+    sendUserCascadeMessage(payload, options) {
+      assert.equal(this, service);
+      calls.push([payload, options]);
+      return nativeResult;
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: service } } };
+  const context = vm.createContext({
+    document: { querySelector: () => element }, sjc: () => base,
+    tc: (_, value) => ({ ...value }), Wb: (_, value) => ({ ...value }), I: {}
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.setContextLimit(256000);
+  const options = {};
+  const explicit = Object.freeze({ trajectoryType: 23, cascadeConfig: base });
+  const byId = Object.freeze({ cascadeId: 'auto-commit', cascadeConfig: base });
+  assert.equal(service.sendUserCascadeMessage(explicit, options), nativeResult);
+  assert.equal(service.sendUserCascadeMessage(byId, options), nativeResult);
+  assert.equal(calls[0][0], explicit);
+  assert.equal(calls[1][0], byId);
+  assert.equal(calls[1][1], options);
+  assert.equal(context.sjc(explicit), base);
+  assert.equal(context.sjc(byId), base);
+  await service.sendUserCascadeMessage({ cascadeId: 'normal', cascadeConfig: base });
+  assert.equal(calls[2][0].cascadeConfig.checkpointConfig.maxTokenLimit, 256000);
+  assert.equal(base.checkpointConfig.maxTokenLimit, 42);
+  assert.deepEqual([...adapter.runningConversationIds()], ['normal']);
+  assert.deepEqual([...adapter.runningConversations()].map(item => item.id), ['normal']);
+  assert.deepEqual(Object.keys(adapter.conversationDirectory().byId), ['normal']);
+});
+
+
+test('running conversations expose named real side questions with individual statuses and can focus a matching native row', () => {
+  const summaries = {
+    parent: { status: 1, annotations: { sideQuestionTitles: { 'sq-wait': 'Check   the working tree' } } },
+    'sq-wait': { parentCascadeId: 'parent', status: 1, waitingSteps: [1] },
+    'sq-run': { parentCascadeId: 'parent', status: 2, summary: 'Summary fallback' },
+    'sq-done': { parentCascadeId: 'parent', status: 1, terminationReason: 2 },
+    worker: { parentConversationId: 'parent', nestingDepth: 1, status: 2 }
+  };
+  const state = {
+    trajectorySummaries: { summaries },
+    ephemeralFork: { forks: { 'sq-run': { question: 'Review the build\nlogs' } } }
+  };
+  const root = { '__reactFiber$root': { tag: 10, memoizedProps: { value: { store: { getState: () => state, dispatch() {} } } } } };
+  const clicks = [];
+  const sideRow = id => ({ getAttribute: () => id, click: () => clicks.push(id) });
+  const rows = [sideRow('sq-run'), sideRow('sq-wait')];
+  let mountedPane = null;
+  const context = vm.createContext({
+    location: { pathname: '/c/parent' },
+    document: {
+      querySelector: () => root,
+      querySelectorAll: selector => selector.includes('side-question-row') ? rows : selector.includes('side-question-tab-conversation') && mountedPane ? [mountedPane] : []
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  const [parent] = JSON.parse(JSON.stringify(adapter.runningConversations()));
+  assert.equal(parent.id, 'parent');
+  assert.equal(parent.activeSubagents, 3);
+  assert.equal(parent.status, 'waiting');
+  assert.deepEqual(parent.sideQuestions, [
+    { id: 'sq-wait', status: 'waiting', title: 'Check the working tree' },
+    { id: 'sq-run', status: 'running', title: 'Review the build logs' }
+  ]);
+  assert.equal(adapter.focusSideQuestion('wrong-parent', 'sq-run'), false);
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-missing'), false);
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-run'), true);
+  assert.deepEqual(clicks, ['sq-run']);
+  rows[1].click = () => { throw new Error('stale row'); };
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-wait'), false);
+  mountedPane = { getAttribute: () => 'sq-done', querySelector: () => ({ focus: () => clicks.push('sq-done') }) };
+  assert.equal(adapter.focusSideQuestion('parent', 'sq-done'), true);
+  assert.deepEqual(clicks, ['sq-run', 'sq-done']);
+  summaries['sq-run'].status = 1;
+  summaries['sq-run'].terminationReason = 2;
+  assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
 });

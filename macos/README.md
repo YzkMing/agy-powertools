@@ -1,5 +1,7 @@
 # Agy Powertools macOS 原生版
 
+当前原生版版本为 `2.19.16-macos.1`，已同步上游 `upstream/main` 至 `d41821a`（v2.19.16 及其 CI 更新）。
+
 本版使用 Swift 辅助进程替换 Node Sidecar，只面向 macOS 13 及以上系统。原生进程通过 CDP 接入 Antigravity，界面复用现有 React 组件和脚本。本机运行时不需要 Node.js、npm、Python、JavaScriptCore 宿主或单独的 WebView；SSH 采集使用远端已有的 Node 运行环境。
 
 Swift 负责本地文件、只读 SQLite、protobuf 解码、钥匙串、代理配置、安装和启动。统计展示的纯数据计算在 Antigravity 已有的 JavaScript 环境中执行，与原项目共享实现。
@@ -32,16 +34,18 @@ sh ./install.sh
 
 ## 功能范围
 
-- 复用原生界面增强：12 种语言（含 Swarm 独立窗口/iframe 汉化）、渲染层掉线自愈、字体与紧凑排版、气泡样式、输入框指标、额度显示、进度、工具折叠、子智能体、未读提示和可选动效。
+- 复用原生界面增强：13 种语言（含泰语及 Swarm 独立窗口/iframe 汉化）、渲染层掉线自愈、字体与紧凑排版、气泡样式、输入框指标、额度显示、进度、工具折叠、子智能体、未读提示和可选动效。
 - 复用原生会话服务：分支、消息编辑重发、实时额度查询、登录、项目与输入框操作。
-- 由 Swift 读取本地会话、CLI 用量和可选原生 Hook 事件，提供请求看板、全文搜索、文件菜单、参考费用、单位额度费用推算（含跨设备检查点校准）和容错人民币汇率广播。
+- 由 Swift 读取本地会话、CLI 用量和可选原生 Hook 事件，提供请求看板、全文搜索、文件菜单、参考费用、单位额度费用推算（含跨设备检查点校准）和 16 种费用显示币种及汇率广播。
 - macOS 钥匙串账号保存、切换、排序、禁用、离线账号到期额度自动回满、按模型兼容性与周计时器优先级的自动切号候选排序，以及切号 `app_storage.json` 新手引导同步、`credential-user-scope` 清理与写后回读回滚。切换前若检测到独立 `Antigravity IDE` 或 `agy` CLI 仍在运行会直接阻断并提示先手动退出，不强杀外部进程；仅在桌面客户端及其附属进程完全退出后才恢复目标凭据。
 - 独立代理配置、系统代理（`scutil --proxy`）/ 环境变量 / 常见本地端口分来源探测（保留 `407` 认证提示），以及带代理环境的原生启动入口和图标同步校验。
 - 内置原生 Swift 本地 Aux Pane 辅助面板（支持令牌校验、状态诊断、复制启动命令与一键带参数重启）。
 - SSH 远程窗口的会话、上下文、请求看板、全文搜索与子智能体统计，按窗口对应的主机读取远端数据。
 - 通过共享目录或 SSH 汇总多设备用量，不交换聊天正文；可选脱敏会话标识和错误详情。SSH 可以独立使用，无需填写共享目录。
 
-本版不提供实验性 AI 翻译、意图预测、自定义 AI 供应商，以及 Windows/Linux/WSL 的本地宿主适配。SSH 命令粘贴解析也继续保留。
+新增会话右键菜单的 Markdown 导出（可选包含工具调用和思考内容）、会话路径复制、自定义 CSS、权限自动允许（默认关闭）、3D 进度状态球开关、侧栏运行分组的已读/未读保留，以及自动切号触发额度分组。新安装的阶段汇报默认关闭，已有设置保持原值。会话统计、分轮计价、TTFT 和模型明细复用更新后的共享模块。
+
+本版不提供家庭组共享额度池、Codex 本机额度、外部 AI 子智能体、实验性 AI 翻译、意图预测、自定义 AI 供应商，以及 Windows/Linux/WSL 的本地宿主适配。SSH 命令粘贴解析也继续保留。
 
 ## SSH 使用方式
 
@@ -77,7 +81,7 @@ sh scripts/build-macos.sh
 
 打包产物为 `dist/agy-powertools-macos-<架构>.zip`。代码和发布脚本不会自动签名或公证。
 
-Swift 源码在 `macos/Sources/`，资源清单在根目录 `Package.swift`。`lib/session-core.mjs`、`progress-core.mjs`、`request-events.mjs` 和 `pricing-core.mjs` 为共享纯数据模块。
+Swift 源码在 `macos/Sources/`，资源清单在根目录 `Package.swift`。`lib/session-core.mjs`、`session-pricing.mjs`、`session-markdown.mjs`、`progress-core.mjs`、`request-events.mjs` 和 `pricing-core.mjs` 为共享纯数据模块。
 
 原生资源包含 SSH 采集所需的 Node 数据读取模块及 `remote-worker-runtime.js`，作为远端 Worker 载荷。本机 Swift 只读取并发送这些源码，不执行 Node。原生包仍不包含 AI 后端或 Windows/Linux/WSL 的本地宿主；旧 Node 宿主代码继续保留在仓库中供原版使用。
 

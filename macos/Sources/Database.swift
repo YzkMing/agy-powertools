@@ -117,10 +117,14 @@ struct DatabaseSnapshot {
     var checkpointSteps: [Int] = []
     var latestCheckpoint: Object = [:]
     var checkpointRequests: [Object] = []
+    var workspace: Object = [:]
 }
 
 enum DatabaseReader {
+    private static let knownModels: Result<Object, Error> = Result { try readObject(Resources.url("model-enums.json")) }
+
     static func generation(_ bytes: Data, index: Int) throws -> Object {
+        let knownModels = try Self.knownModels.get()
         let root = try Proto(bytes), chat = try root.nested(1), usage = try chat.nested(4), start = try chat.nested(9)
         let planner = try root.nested(3), execution = try planner.nested(60), context = try start.nested(10)
         let breakdown = try context.nested(3)
@@ -134,7 +138,7 @@ enum DatabaseReader {
         var requestID = ""
         for entry in try chat.messages(20) where entry.string(1) == "request_id" { requestID = entry.string(2) }
         return ["index": index, "executionId": root.string(4), "error": root.string(5), "stepIndices": try root.packed(2),
-                "modelName": chat.string(21).isEmpty ? chat.string(19) : chat.string(21), "modelEnum": modelEnum,
+                "modelName": !chat.string(21).isEmpty ? chat.string(21) : (!chat.string(19).isEmpty ? chat.string(19) : text(knownModels[String(Int(modelEnum))])), "modelEnum": modelEnum,
                 "executionModelEnum": executionEnum, "role": executionEnum > 0 ? (executionEnum == modelEnum ? "execution" : "planner") : "",
                 "providerInputTokens": usage.has(2) || usage.has(5) ? (usage.number(2) + usage.number(5)) as Any : null,
                 "inputTokens": usage.number(2), "cacheReadTokens": usage.number(5), "outputTokens": usage.number(3),
@@ -146,7 +150,7 @@ enum DatabaseReader {
     static func read(_ url: URL) throws -> DatabaseSnapshot {
         let db = try ReadOnlyDatabase(url)
         var result = DatabaseSnapshot(), models: [Int: String] = [:], covered = Set<Int>(), requestIDs = Set<String>()
-        let enums = try readObject(Resources.url("model-enums.json"))
+        let enums = try Self.knownModels.get()
         for (key, value) in enums { if let index = Int(key) { models[index] = text(value) } }
         try db.rows("SELECT idx, data FROM gen_metadata ORDER BY idx") { row in
             guard let data = row["data"] as? Data else { throw HostError("Missing generation protobuf") }
@@ -155,6 +159,19 @@ enum DatabaseReader {
             if !text(item["modelName"]).isEmpty { models[integer(item["modelEnum"])] = text(item["modelName"]) }
             covered.formUnion(item["stepIndices"] as? [Int] ?? [])
             if !text(item["requestId"]).isEmpty { requestIDs.insert(text(item["requestId"])) }
+        }
+        var hasWorkspaceTable = false
+        try db.rows("SELECT name FROM sqlite_master WHERE type='table' AND name='trajectory_metadata_blob'") { _ in hasWorkspaceTable = true }
+        if hasWorkspaceTable {
+            try db.rows("SELECT data FROM trajectory_metadata_blob WHERE id='main'") { row in
+                guard let data = row["data"] as? Data else { return }
+                for entry in try Proto(data).messages(1) {
+                    let uri = entry.string(1).isEmpty ? entry.string(2) : entry.string(1)
+                    guard !uri.isEmpty else { continue }
+                    let path = URLComponents(string: uri)?.path.removingPercentEncoding ?? uri
+                    if !path.isEmpty { result.workspace = ["name": URL(fileURLWithPath: path).lastPathComponent, "path": path]; break }
+                }
+            }
         }
         var columns = Set<String>()
         try db.rows("PRAGMA table_info(steps)") { columns.insert(text($0["name"])) }
@@ -189,8 +206,15 @@ enum DatabaseReader {
             let requestID = !usage.string(7).isEmpty ? usage.string(7) : (!usage.string(11).isEmpty ? usage.string(11) : meta.string(35))
             if !requestID.isEmpty && requestIDs.contains(requestID) { return }
             let preceding = result.generations.filter { ($0["stepIndices"] as? [Int] ?? []).max().map { $0 < index } ?? false }
-                .max { (($0["stepIndices"] as? [Int] ?? []).max() ?? -1) < (($1["stepIndices"] as? [Int] ?? []).max() ?? -1) }
-            let model = models[Int(usage.number(1))] ?? text((preceding ?? result.generations.first)?["modelName"])
+            let modelEnum = Int(usage.number(1))
+            let matching = preceding.filter { integer($0["modelEnum"]) == modelEnum }
+            let source = (matching.isEmpty ? preceding : matching).max {
+                let lhs = ($0["stepIndices"] as? [Int] ?? []).max() ?? -1
+                let rhs = ($1["stepIndices"] as? [Int] ?? []).max() ?? -1
+                return lhs == rhs ? integer($0["index"]) < integer($1["index"]) : lhs < rhs
+            }
+            let model = !matching.isEmpty ? text(source?["modelName"]) : (text(enums[String(modelEnum)]).isEmpty ? text(source?["modelName"]) : text(enums[String(modelEnum)]))
+            if !requestID.isEmpty { requestIDs.insert(requestID) }
             let start = number(timing["createdMs"]) > 0 ? number(timing["createdMs"]) : number(timing["startedMs"])
             let end = number(timing["completedMs"]) > 0 ? number(timing["completedMs"]) : number(timing["finishedMs"])
             result.checkpointRequests.append(["stepIndex": index, "modelName": model, "requestId": requestID,

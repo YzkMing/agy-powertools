@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   DEFAULT_PROXY_BYPASS,
   checkProxyPortOpen,
@@ -569,6 +573,189 @@ test('shouldBypassProxy matches loopback, CIDR ranges, domain suffixes/wildcards
   assert.equal(shouldBypassProxy('https://any.example.com/', '*'), true);
 });
 
+test('remote HTTP uses absolute-form forwarding over HTTP and HTTPS proxies with auth, redirects and bypass rules', async () => {
+  const target = 'http://remote.example:8080';
+  const finalUrl = 'http://final.example/result?from=redirect';
+  const localRedirect = 'http://service.internal/bridge';
+  const calls = [];
+  const onRequest = (req, res) => {
+    calls.push({ url: req.url, method: req.method, ...req.headers });
+    if (req.url.endsWith('/redirect')) {
+      res.writeHead(303, { Location: finalUrl });
+      res.end();
+    } else if (req.url.endsWith('/redirect-via-bypass')) {
+      res.writeHead(302, { Location: localRedirect });
+      res.end();
+    } else if (req.url.endsWith('/auth-failure')) {
+      res.writeHead(407);
+      res.end('proxy credentials rejected');
+    } else if (!req.url.endsWith('/stall')) {
+      res.end('proxied');
+    }
+  };
+  const plain = http.createServer(onRequest);
+  await new Promise(resolve => plain.listen(0, '127.0.0.1', resolve));
+  const { key, cert } = createSelfSignedCert('localhost');
+  const secure = await listenHttps({ key, cert }, onRequest);
+  try {
+    const direct = [];
+    const strictFetcher = createProxyFetcher({
+      home: '/nonexistent-home',
+      env: {
+        HTTP_PROXY: `http://user:p%40ss@127.0.0.1:${plain.address().port}`,
+        HTTPS_PROXY: 'http://127.0.0.1:1',
+        NO_PROXY: '.internal,198.18.0.0/15'
+      },
+      strictProxy: true,
+      fallback: async (url, init) => {
+        direct.push(url);
+        if (url === localRedirect) {
+          assert.equal(init.redirect, 'manual');
+          assert.equal(init.headers.Authorization, undefined);
+          return new Response(null, { status: 302, headers: { Location: finalUrl } });
+        }
+        return new Response('direct');
+      }
+    });
+    const result = await strictFetcher(`${target}/redirect`, {
+      method: 'POST', body: 'payload', headers: { Authorization: 'Bearer origin', 'Proxy-Authorization': 'overwrite' }
+    });
+    assert.equal(await result.text(), 'proxied');
+    const [start, end] = calls;
+    assert.equal(start.url, `${target}/redirect`);
+    assert.equal(start.host, 'remote.example:8080');
+    assert.equal(start.method, 'POST');
+    assert.equal(start['content-length'], '7');
+    assert.equal(start.authorization, 'Bearer origin');
+    assert.equal(end.method, 'GET');
+    assert.equal(end.url, finalUrl);
+    assert.equal(end.authorization, undefined);
+    for (const call of calls) assert.equal(call['proxy-authorization'], `Basic ${Buffer.from('user:p@ss').toString('base64')}`);
+    for (const url of ['http://127.0.0.2/', 'http://192.168.1.21/', 'http://service.internal/', 'http://198.18.4.1/']) {
+      assert.equal(await (await strictFetcher(url)).text(), 'direct');
+    }
+    assert.equal(await (await strictFetcher(`${target}/redirect-via-bypass`, { headers: { Authorization: 'Bearer origin' } })).text(), 'proxied');
+    assert.equal(direct.at(-1), localRedirect);
+    assert.equal(calls.at(-1).url, finalUrl);
+    await assert.rejects(strictFetcher(`${target}/auth-failure`), error => /407/.test(error.message) && !/p%40ss|p@ss/.test(error.message));
+    await assert.rejects(strictFetcher(`${target}/stall`, { timeoutMs: 50 }), /请求超时/);
+    const controller = new AbortController();
+    const pending = strictFetcher(`${target}/stall`, { signal: controller.signal });
+    controller.abort(new Error('stop remote HTTP'));
+    await assert.rejects(pending, /stop remote HTTP/);
+    assert.equal(direct.length, 5);
+    const secureFetcher = createProxyFetcher({
+      proxyUrl: `https://localhost:${secure.port}`, strictProxy: true, tlsOptions: { ca: cert }
+    });
+    assert.equal(await (await secureFetcher(`${target}/tls-proxy#fragment`)).text(), 'proxied');
+    assert.equal(calls.at(-1).url, `${target}/tls-proxy`);
+  } finally {
+    plain.closeAllConnections();
+    await new Promise(resolve => plain.close(resolve));
+    await secure.close();
+  }
+});
+
+test('remote HTTP enters a SOCKS5 and SOCKS5h tunnel as an origin-form request', async () => {
+  const targets = [];
+  const proxy = await listenTcp(socket => {
+    socket.once('data', greeting => {
+      assert.deepEqual([...greeting], [5, 1, 0]);
+      socket.write(Buffer.from([5, 0]));
+      socket.once('data', connect => {
+        assert.deepEqual([...connect.subarray(0, 4)], [5, 1, 0, 3]);
+        const end = 5 + connect[4];
+        targets.push([connect.subarray(5, end).toString(), connect.readUInt16BE(end)]);
+        socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+        socket.once('data', request => {
+          assert.match(request.toString(), /^GET \/path\?key=value HTTP\/1\.1\r\n/);
+          assert.doesNotMatch(request.toString(), /proxy-authorization/i);
+          socket.end('HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\ntunnel');
+        });
+      });
+    });
+  });
+  try {
+    for (const scheme of ['socks5', 'socks5h']) {
+      const doFetch = createProxyFetcher({ proxyUrl: `${scheme}://127.0.0.1:${proxy.port}`, strictProxy: true });
+      const res = await doFetch('http://remote.example:8081/path?key=value', { headers: { 'Proxy-Authorization': 'secret' } });
+      assert.equal(await res.text(), 'tunnel');
+    }
+    assert.deepEqual(targets, [['remote.example', 8081], ['remote.example', 8081]]);
+  } finally {
+    await proxy.close();
+  }
+});
+
+test('system proxy discovery shares a cache and skips bypassed or explicitly configured requests', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-system-proxy-'));
+  const settings = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(settings, { recursive: true });
+  const proxy = await listenTcp(socket => {
+    socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsystem'));
+  });
+  try {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const proxyUrl = `http://127.0.0.1:${proxy.port}`;
+    let discoveries = 0;
+    const readSystemProxies = async () => { discoveries++; return [{ url: proxyUrl }]; };
+    const options = { home, readSystemProxies, fallback: async () => new Response('direct') };
+    const remote = 'http://remote.example/';
+    const savedProxy = enabled => writeFileSync(join(settings, 'settings.json'), JSON.stringify({
+      proxyEnabled: enabled, proxyUrl, proxyBypass: '*.lan'
+    }));
+    savedProxy(true);
+    const fromSettings = createProxyFetcher({ ...options, env: {} });
+    assert.equal(await (await fromSettings(remote)).text(), 'system');
+    savedProxy(false);
+    const fromEnv = createProxyFetcher({ ...options, env: { http_proxy: proxyUrl } });
+    assert.equal(await (await fromEnv(remote)).text(), 'system');
+    const fetchWithSystem = () => createProxyFetcher({ ...options, env: { NO_PROXY: '.internal' } });
+    assert.equal(await (await fetchWithSystem()('http://api.internal/')).text(), 'direct');
+    assert.equal(await (await fetchWithSystem()('http://api.lan/')).text(), 'direct');
+    assert.equal(discoveries, 0);
+    const results = await Promise.all([fetchWithSystem()(remote), fetchWithSystem()(remote)]);
+    for (const res of results) assert.equal(await res.text(), 'system');
+    assert.equal(await (await fetchWithSystem()(remote)).text(), 'system');
+    assert.equal(discoveries, 1);
+    now += 30_000;
+    assert.equal(await (await fetchWithSystem()(remote)).text(), 'system');
+    assert.equal(discoveries, 2);
+
+    const abort = new AbortController();
+    const cancelled = createProxyFetcher({ ...options, env: {}, readSystemProxies: () => new Promise(() => {}) });
+    const pending = cancelled(remote, { signal: abort.signal });
+    abort.abort(new Error('cancel system lookup'));
+    await assert.rejects(pending, /cancel system lookup/);
+  } finally {
+    await proxy.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an unreachable system proxy fails closed in strict mode and an empty discovery permits direct access', async () => {
+  const dead = await listenTcp(socket => socket.destroy());
+  try {
+    let directCalls = 0;
+    const options = {
+      home: '/nonexistent-home',
+      env: {},
+      readSystemProxies: async () => [{ url: `http://127.0.0.1:${dead.port}` }],
+      fallback: async () => { directCalls++; return new Response('direct'); }
+    };
+    const url = 'http://remote.example/';
+    await assert.rejects(createProxyFetcher({ ...options, strictProxy: true })(url));
+    assert.equal(directCalls, 0);
+    assert.equal(await (await createProxyFetcher(options)(url)).text(), 'direct');
+    const withoutProxy = createProxyFetcher({ ...options, strictProxy: true, readSystemProxies: async () => [] });
+    assert.equal(await (await withoutProxy(url)).text(), 'direct');
+    assert.equal(directCalls, 2);
+  } finally {
+    await dead.close();
+  }
+});
+
 test('httpsRequestThroughProxy supports POST JSON, Fetch headers/arrayBuffer, SSE streaming, AbortSignal, cross-origin header stripping, and strictProxy', async () => {
   const hostA = 'origin-a.test';
   const hostB = 'origin-b.test';
@@ -900,5 +1087,99 @@ test('httpsRequestThroughProxy supports POST JSON, Fetch headers/arrayBuffer, SS
     }
     await httpProxy.close();
     await httpsServer.close();
+  }
+});
+
+test('maskProxyUrl redacts whitespace and literal @ in credentials when URL parsing throws', () => {
+  const whitespaceUrl = 'http://user:pa ss@127.0.0.1:99999';
+  assert.throws(() => new URL(whitespaceUrl), TypeError);
+  const maskedWhitespace = maskProxyUrl(whitespaceUrl);
+  assert.equal(maskedWhitespace, 'http://***@127.0.0.1:99999');
+  assert.doesNotMatch(maskedWhitespace, /pa ss/);
+
+  const literalAtUrl = 'http://user:p@ss@127.0.0.1:99999';
+  assert.throws(() => new URL(literalAtUrl), TypeError);
+  const maskedLiteralAt = maskProxyUrl(literalAtUrl);
+  assert.equal(maskedLiteralAt, 'http://***@127.0.0.1:99999');
+  assert.doesNotMatch(maskedLiteralAt, /p@ss|ss@/);
+});
+
+test('proxy URL normalization preserves password-only auth, maskProxyUrl always redacts credentials, and IPv6/malformed-% handling is safe', async () => {
+  // 1. Password-only auth must not be stripped by normalizeProxyUrl
+  assert.equal(normalizeProxyUrl('http://:secret-token@127.0.0.1:7890'), 'http://:secret-token@127.0.0.1:7890');
+  assert.equal(maskProxyUrl('http://:secret-token@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+
+  // 2. maskProxyUrl must never return plaintext credentials when normalizeProxyUrl rejects the input
+  assert.equal(maskProxyUrl('http://user:p$ss;word&1@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(maskProxyUrl('http://user:secret@127.0.0.1:7890/path?q=1'), 'http://***@127.0.0.1:7890/path?q=1');
+  assert.equal(maskProxyUrl(`http://user:${'x'.repeat(260)}@127.0.0.1:7890`), 'http://***@127.0.0.1:7890');
+  assert.equal(maskProxyUrl('ftp://admin:topsecret@proxy.example.com:2121'), 'ftp://***@proxy.example.com:2121');
+  assert.doesNotMatch(maskProxyUrl('http://user:pa ss@127.0.0.1:7890'), /pa ss/);
+
+  // 3. HTTP CONNECT with malformed percent-encoding in credentials and IPv6 target does not crash and brackets IPv6
+  const receivedHeaders = [];
+  const fakeHttpProxy = net.createServer(socket => {
+    socket.once('data', chunk => {
+      receivedHeaders.push(chunk.toString('latin1'));
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    });
+  });
+  await new Promise(resolve => fakeHttpProxy.listen(0, '127.0.0.1', resolve));
+  const httpPort = fakeHttpProxy.address().port;
+
+  // 4. SOCKS5 CONNECT sends ATYP=0x01 for IPv4 and ATYP=0x04 for IPv6 (and handles malformed %ZZ password safely)
+  const socksConnectPackets = [];
+  const fakeSocksProxy = net.createServer(socket => {
+    let stage = 'greeting';
+    socket.on('data', chunk => {
+      if (stage === 'greeting') {
+        stage = 'auth';
+        socket.write(Buffer.from([0x05, 0x02]));
+      } else if (stage === 'auth') {
+        stage = 'connect';
+        socket.write(Buffer.from([0x01, 0x00]));
+      } else if (stage === 'connect') {
+        socksConnectPackets.push(Buffer.from(chunk));
+        socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xbb]));
+      }
+    });
+  });
+  await new Promise(resolve => fakeSocksProxy.listen(0, '127.0.0.1', resolve));
+  const socksPort = fakeSocksProxy.address().port;
+
+  try {
+    const httpProbe = await probeProxyConnectivity(`http://user:p%ZZss@127.0.0.1:${httpPort}`, {
+      targetHost: '2001:db8::1',
+      targetPort: 443,
+      timeoutMs: 3000
+    });
+    assert.equal(httpProbe.ok, true);
+    assert.match(receivedHeaders[0], /^CONNECT \[2001:db8::1\]:443 HTTP\/1\.1\r\nHost: \[2001:db8::1\]:443\r\n/);
+    const expectedAuth = Buffer.from('user:p%ZZss', 'utf8').toString('base64');
+    assert.ok(receivedHeaders[0].includes(`Proxy-Authorization: Basic ${expectedAuth}`));
+
+    const socksV4 = await probeProxyConnectivity(`socks5://user:p%ZZss@127.0.0.1:${socksPort}`, {
+      targetHost: '1.2.3.4',
+      targetPort: 443,
+      timeoutMs: 3000
+    });
+    assert.equal(socksV4.ok, true);
+    assert.equal(socksConnectPackets[0][3], 0x01, 'SOCKS5 IPv4 must use ATYP=0x01');
+    assert.deepEqual([...socksConnectPackets[0].subarray(4, 8)], [1, 2, 3, 4]);
+
+    const socksV6 = await probeProxyConnectivity(`socks5://user:p%ZZss@127.0.0.1:${socksPort}`, {
+      targetHost: '2001:db8::1',
+      targetPort: 443,
+      timeoutMs: 3000
+    });
+    assert.equal(socksV6.ok, true);
+    assert.equal(socksConnectPackets[1][3], 0x04, 'SOCKS5 IPv6 must use ATYP=0x04');
+    assert.equal(socksConnectPackets[1].length, 22);
+    assert.equal(socksConnectPackets[1].readUInt16BE(4), 0x2001);
+    assert.equal(socksConnectPackets[1].readUInt16BE(6), 0x0db8);
+    assert.equal(socksConnectPackets[1].readUInt16BE(18), 0x0001);
+  } finally {
+    await new Promise(resolve => fakeHttpProxy.close(resolve));
+    await new Promise(resolve => fakeSocksProxy.close(resolve));
   }
 });

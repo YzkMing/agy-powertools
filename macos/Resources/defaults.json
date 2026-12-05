@@ -63,12 +63,20 @@
   "syncDeviceName": "",
   "syncSshHosts": "",
   "syncPrivacyMode": false,
-  "stageUpdates": true,
+  "stageUpdates": false,
   "efficientIO": false,
   "overviewRange": "weeklyQuota",
   "pricingMode": "standard",
   "tokenUnit": "compact",
   "currency": "USD",
   "contextLimit": 0,
-  "sidebarProjectLimit": 0
+  "sidebarProjectLimit": 0,
+  "customCssEnabled": false,
+  "autoAllow": false,
+  "autoAllowScope": "once",
+  "autoAllowTurboOnly": true,
+  "progressOrb": true,
+  "sidebarRunningGroupKeepUnread": false,
+  "sidebarRunningGroupKeepRead": false,
+  "autoSwitchQuotaGroup": "any"
 }

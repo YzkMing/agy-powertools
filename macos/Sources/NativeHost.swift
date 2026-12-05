@@ -39,6 +39,9 @@ import Foundation
     private var lastError = ""
     private var lastCompatibilityError = ""
     private var customStamp = ""
+    private var cssStamp = ""
+    private var cssRevision = 0
+    private var fxRates: Object = [:]
     private var fxRate = 6.7
     private var fxAt = 0.0
     private var fxAttemptAt = 0.0
@@ -55,10 +58,17 @@ import Foundation
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 4
         http = URLSession(configuration: config)
+        let currencies = try readObject(Resources.url("currencies.json"))
+        fxRates = currencies.mapValues { number(dict($0)["fallback"]) }
         let fxPath = paths.data.appendingPathComponent("native-fx.json")
         if fileManager.fileExists(atPath: fxPath.path) {
             let fx = try readObject(fxPath)
-            if (3...15).contains(number(fx["rate"])) { fxRate = number(fx["rate"]); fxAt = number(fx["at"]) }
+            if (3...15).contains(number(fx["rate"])) { fxRate = number(fx["rate"]) }
+            for (code, value) in dict(fx["rates"]) {
+                let meta = dict(currencies[code]), rate = number(value)
+                if !meta.isEmpty && rate >= number(meta["min"]) && rate <= number(meta["max"]) { fxRates[code] = rate }
+            }
+            if dict(fx["rates"]).count == currencies.count { fxAt = number(fx["at"]) }
         }
         system.onRelaunch = { [paths] request in try Installation.scheduleRelaunch(paths: paths, request: request) }
     }
@@ -93,7 +103,7 @@ import Foundation
             )
             auxPane = AuxPaneServer(port: port, router: router)
         }
-        if settings.value["currency"] as? String == "CNY" { await refreshFXIfNeeded() }
+        if settings.value["currency"] as? String != "USD" { await refreshFXIfNeeded() }
         defer { http.invalidateAndCancel() }
         while !stopped && !Task.isCancelled {
             do {
@@ -165,7 +175,7 @@ import Foundation
                     "location.origin===\(try json(client.origin))&&(!globalThis.__agyPowertools||globalThis.__agyPowertools.status?.healthy===false)&&!globalThis.__agyNativeBootPending&&!globalThis.__agyPowertoolsPending&&document.readyState!=='loading'"
                 ) as? Bool == true
                 if needsRestore && !client.names.isEmpty {
-                    let restored = try NativeSource.build(origin: client.origin, names: client.names, paths: paths, settings: settings, fxRate: fxRate,
+                    let restored = try NativeSource.build(origin: client.origin, names: client.names, paths: paths, settings: settings, fxRate: fxRate, fxRates: fxRates,
                                                           isRemote: client.isRemote, sshHost: client.sshHost)
                     _ = try await client.connection.evaluate(restored)
                     log("Restored native UI")
@@ -181,6 +191,8 @@ import Foundation
         for id in Array(swarmClients.keys) where !activeSwarms.contains(id) { swarmClients.removeValue(forKey: id)?.connection.close() }
         let nextStamp = stamp(paths.data.appendingPathComponent("custom-i18n.json"))
         if nextStamp != customStamp { customStamp = nextStamp; try await broadcastSettings() }
+        let nextCSSStamp = stamp(paths.data.appendingPathComponent("custom.css"))
+        if nextCSSStamp != cssStamp { cssStamp = nextCSSStamp; cssRevision += 1; try await broadcastSettings() }
     }
 
     private func attachSwarm(id: String, socket: URL, url: String) async {
@@ -255,7 +267,7 @@ import Foundation
             let names = (extracted as? [String]) ?? []
             guard !names.isEmpty else { throw HostError("No native component declarations found") }
             client.names = names
-            let injected = try NativeSource.build(origin: origin, names: names, paths: paths, settings: settings, fxRate: fxRate,
+            let injected = try NativeSource.build(origin: origin, names: names, paths: paths, settings: settings, fxRate: fxRate, fxRates: fxRates,
                                                   isRemote: client.isRemote, sshHost: client.sshHost)
             let registered = try await connection.send("Page.addScriptToEvaluateOnNewDocument", ["source": injected])
             client.scriptID = text(registered["identifier"])
@@ -324,7 +336,7 @@ import Foundation
 
     private func dispatch(_ request: Object, client: Client) async throws -> Object {
         let method = text(request["method"])
-        guard settings.value["enabled"] as? Bool == true || method.hasPrefix("settings.") || method == "i18n.pack" || method.hasPrefix("update.") else { throw HostError("Powertools is disabled") }
+        guard settings.value["enabled"] as? Bool == true || method.hasPrefix("settings.") || method == "i18n.pack" || method.hasPrefix("customCss.") || method.hasPrefix("update.") else { throw HostError("Powertools is disabled") }
         let needsHost = !method.hasPrefix("settings.") && method != "i18n.pack" && !method.hasPrefix("update.")
         let host = needsHost ? try await remoteHost(client) : nil
         if let host {
@@ -347,7 +359,7 @@ import Foundation
         case "settings.set":
             let value = try settings.set(dict(request["settings"]))
             if value["syncEnabled"] as? Bool != true { sshSyncTask?.cancel() }
-            if value["currency"] as? String == "CNY" { await refreshFXIfNeeded() }
+            if value["currency"] as? String != "USD" { await refreshFXIfNeeded() }
             try await broadcastSettings()
             return value
         case "settings.reset":
@@ -359,15 +371,38 @@ import Foundation
         case "i18n.pack":
             let language = text(request["language"])
             return ["pack": try NativeSource.locale(language), "custom": try NativeSource.custom(paths: paths, language: language)]
+        case "customCss.get", "customCss.set":
+            let url = paths.data.appendingPathComponent("custom.css")
+            if method == "customCss.set" {
+                guard let css = request["css"] as? String, css.utf8.count <= 256 * 1024 else { throw HostError("Custom CSS must be text within 256 KB") }
+                try Data(css.utf8).write(to: url, options: .atomic)
+                cssStamp = stamp(url); cssRevision += 1
+                try await broadcastSettings()
+            }
+            let css = try NativeSource.customCSS(paths: paths)
+            return ["ok": true, "css": css, "path": url.path, "bytes": css.utf8.count, "maxBytes": 256 * 1024,
+                    "enabled": settings.value["customCssEnabled"] as? Bool == true,
+                    "active": settings.value["enabled"] as? Bool == true && settings.value["customCssEnabled"] as? Bool == true,
+                    "revision": cssRevision]
+        case "session.conversationPath":
+            if let host { return try await ssh.call(host: host, method: "conversationPath", params: ["conversationId": text(request["conversationId"])]) }
+            return ["ok": true, "path": try await telemetry.conversationPath(text(request["conversationId"]))]
+        case "session.exportMarkdown":
+            if let host { return try await ssh.call(host: host, method: "exportMarkdown", params: request.filter { !["id", "method"].contains($0.key) }) }
+            return ["snapshot": try await telemetry.exportSnapshot(text(request["conversationId"])), "title": text(request["title"]),
+                    "options": ["includeTools": request["includeTools"] as? Bool == true, "includeThinking": request["includeThinking"] as? Bool == true]]
+        case "autoAllow.log":
+            log("Auto-allow: \(text(dict(request["entry"])["action"]))")
+            return ["ok": true]
         case "state":
             let id = text(request["conversationId"])
-            if settings.value["currency"] as? String == "CNY" { await refreshFXIfNeeded() }
+            if settings.value["currency"] as? String != "USD" { await refreshFXIfNeeded() }
             if let host {
                 let remote = try await ssh.call(host: host, method: "snapshot", params: ["conversationId": id, "execution": request["execution"] ?? null])
-                return remote.merging(["settings": settings.value, "fxRate": fxRate, "isRemoteSsh": true, "sshHost": host]) { _, new in new }
+                return remote.merging(["settings": settings.value, "fxRate": fxRate, "fxRates": fxRates, "isRemoteSsh": true, "sshHost": host]) { _, new in new }
             }
             let (snapshot, revision) = try await telemetry.snapshot(id, execution: dict(request["execution"]))
-            return ["snapshot": snapshot, "settings": settings.value, "fxRate": fxRate, "stateRev": revision]
+            return ["snapshot": snapshot, "settings": settings.value, "fxRate": fxRate, "fxRates": fxRates, "stateRev": revision]
         case "subagents.stats":
             if let host {
                 let reply = try await ssh.call(host: host, method: "snapshots", params: ["conversationIds": request["conversationIds"] ?? []])
@@ -382,9 +417,9 @@ import Foundation
         case "dashboard":
             if let host {
                 var data = try await ssh.call(host: host, method: "dashboard", params: ["force": request["force"] as? Bool == true], force: request["force"] as? Bool == true)
-                if settings.value["currency"] as? String == "CNY" { await refreshFXIfNeeded() }
+                if settings.value["currency"] as? String != "USD" { await refreshFXIfNeeded() }
                 data["isRemoteSsh"] = true; data["sshHost"] = host
-                data["pricingMode"] = text(settings.value["pricingMode"]); data["fxRate"] = fxRate
+                data["pricingMode"] = text(settings.value["pricingMode"]); data["fxRate"] = fxRate; data["fxRates"] = fxRates
                 data["accountEmails"] = []; data["quotaSamples"] = []; data["devices"] = []; data["localDevice"] = null
                 return data
             }
@@ -527,9 +562,9 @@ import Foundation
         let status = sshStatus(dict(data["syncStatus"]))
         data["syncStatus"] = status
         if !text(status["lastError"]).isEmpty { data["notice"] = sshSyncErrorPrefix() + text(status["lastError"]) }
-        if settings.value["currency"] as? String == "CNY" { await refreshFXIfNeeded() }
+        if settings.value["currency"] as? String != "USD" { await refreshFXIfNeeded() }
         let email = text(request["accountKey"]).lowercased()
-        data["isRemoteSsh"] = false; data["fxRate"] = fxRate; data["pricingMode"] = text(settings.value["pricingMode"])
+        data["isRemoteSsh"] = false; data["fxRate"] = fxRate; data["fxRates"] = fxRates; data["pricingMode"] = text(settings.value["pricingMode"])
         data["quotaSamples"] = quotaTracker.samples(accountKey: email)
         data["activeAccountEmail"] = email
         data["accountEmails"] = Array(Set(objects(data["requests"]).map { text($0["accountEmail"]) }.filter { !$0.isEmpty })).sorted()
@@ -553,7 +588,7 @@ import Foundation
 
     private func broadcastFXRate() async {
         for client in Array(clients.values) where !client.connection.closed {
-            _ = try? await client.connection.evaluate("globalThis.__agyFxRate=\(fxRate);globalThis.__agyPowertoolsSetFxRate?.(\(fxRate));true")
+            _ = try? await client.connection.evaluate("globalThis.__agyFxRate=\(fxRate);globalThis.__agyFxRates=\(try json(fxRates));globalThis.__agyPowertoolsSetFxRate?.(\(fxRate),\(try json(fxRates)));true")
         }
     }
 
@@ -567,12 +602,17 @@ import Foundation
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(from: URL(string: "https://open.er-api.com/v6/latest/USD")!)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HostError("Exchange rate request failed") }
-            let rate = number(dict(try object(data)["rates"])["CNY"])
-            guard (3...15).contains(rate) else { throw HostError("Invalid CNY exchange rate") }
-            let changed = abs(rate - fxRate) > 1e-6
-            fxRate = rate; fxAt = nowMs()
-            try? writeObject(["rate": rate, "at": fxAt], to: paths.data.appendingPathComponent("native-fx.json"))
-            if changed { await broadcastFXRate() }
+            let fetched = dict(try object(data)["rates"])
+            let currencies = try readObject(Resources.url("currencies.json"))
+            var next: Object = [:]
+            for (code, item) in currencies {
+                let meta = dict(item), rate = number(fetched[code])
+                guard rate >= number(meta["min"]) && rate <= number(meta["max"]) else { throw HostError("Invalid \(code) exchange rate") }
+                next[code] = rate
+            }
+            fxRates = next; fxRate = number(next["CNY"]); fxAt = nowMs()
+            try writeObject(["rate": fxRate, "rates": next, "at": fxAt], to: paths.data.appendingPathComponent("native-fx.json"))
+            await broadcastFXRate()
         } catch {
             log("FX refresh skipped (using \(fxRate)): \(error.localizedDescription)")
         }
@@ -583,7 +623,9 @@ import Foundation
         let language = enabled ? text(settings.value["language"]) : "en"
         let pack = try NativeSource.locale(language)
         let custom = try NativeSource.custom(paths: paths, language: language)
-        let expr = "globalThis.__agyLocalePack=\(try json(pack));globalThis.__agyCustomI18n=\(try json(custom));globalThis.__agyLocalization?.apply(\(try json(language)),false);true"
+        let css = try NativeSource.customCSS(paths: paths)
+        let active = enabled && settings.value["customCssEnabled"] as? Bool == true
+        let expr = "globalThis.__agyApplyCustomCss?.(\(try json(css)),\(active),\(cssRevision));globalThis.__agyLocalePack=\(try json(pack));globalThis.__agyCustomI18n=\(try json(custom));globalThis.__agyLocalization?.apply(\(try json(language)),false);true"
         for client in Array(clients.values) {
             _ = try? await client.connection.evaluate(expr)
         }

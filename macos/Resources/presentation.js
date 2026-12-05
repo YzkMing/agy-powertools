@@ -15,27 +15,21 @@
     }
     return snapshot;
   };
-  const priced = (parsed, settings) => {
-    const opts = { pricingMode: settings.pricingMode };
-    const requests = parsed.requests;
-    return {
-      ...parsed,
-      settings,
-      costUsd: estimateRequestsCost(requests, rates, opts),
-      turns: parsed.turns.map(turn => ({
-        ...turn,
-        costUsd: estimateRequestsCost(requests.filter(r => !['compaction', 'checkpoint'].includes(r.role) && r.stepIndex >= turn.stepIndexStart && r.stepIndex <= turn.stepIndexEnd), rates, opts)
-      }))
-    };
-  };
   globalThis.__agyNativeReceive = (id, reply) => {
     const call = calls.get(id);
     calls.delete(id);
     try {
       if (!reply?.error && call?.method === 'state') {
         const parsed = parseSessionSnapshot(hydrate(reply.snapshot));
-        reply = { ...priced(parsed, reply.settings), fxRate: reply.fxRate, stateRev: reply.stateRev,
+        reply = { ...pricedSession(parsed, rates, reply.settings), fxRate: reply.fxRate, fxRates: reply.fxRates, stateRev: reply.stateRev,
           isRemoteSsh: Boolean(reply.isRemoteSsh), sshHost: reply.sshHost || '' };
+      } else if (!reply?.error && call?.method === 'session.exportMarkdown' && reply.snapshot) {
+        const parsed = parseSessionSnapshot({ ...hydrate(reply.snapshot), includeTranscriptContent: true });
+        if (!parsed.turns.length) throw new Error('当前会话暂无可导出的内容');
+        const title = reply.title?.trim() || parsed.turns[0]?.promptTitle || '';
+        const now = new Date();
+        reply = { ok: true, markdown: globalThis.__agyFormatMarkdown.formatConversationMarkdown(parsed, { ...reply.options, title, now }),
+          filename: globalThis.__agyFormatMarkdown.buildExportFilename(title, parsed.conversationId, now), turnCount: parsed.turns.length };
       } else if (!reply?.error && call?.method === 'dashboard') {
         const opts = { pricingMode: reply.pricingMode };
         reply.requests = reply.requests.map(r => ({ ...r, costUsd: estimateCost(r, rates, opts) }));

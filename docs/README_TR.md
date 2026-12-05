@@ -215,6 +215,212 @@ Her ayar **Powertools -> Ayarlar** altında canlı olarak uygulanır ve otomatik
 <a id="surum-notlari"></a>
 ## Sürüm Notları
 
+### v2.19.16
+
+**Varsayılanlar ve önemli değişiklikler**
+- `settings` Yeni kurulumlarda ve sıfırlamalarda **Aşama güncellemeleri** (paralel arama kuralları ve bağlam sınırı geçersiz kılma ile birlikte) artık varsayılan olarak kapalıdır; mevcut kullanıcıların kayıtlı ayarları korunur. Yerleşik `rules/AGENTS.md` dosyası ve anahtarı kaldırıldı.
+
+**Yeni özellikler**
+- `export` Kenar çubuğu sohbet sağ tık menüsüne **Markdown olarak dışa aktar** penceresi (isteğe bağlı araç çağrıları ve düşünme blokları, `.md` indirme ve panoya kopyalama) ve **Sohbet yolunu kopyala** eklendi (#282, #361, PR #363).
+
+**Uyumluluk ve hata düzeltmeleri**
+- `i18n` Antigravity v2.37 ve v2.38 yeni Ayarlar, menüler ve ipuçları 13 dilde tamamlandı (#349, PR #350 ve #365); `<input>`/`<textarea>` yer tutucularını atlayan TreeWalker budaması düzeltildi (#384) ve Ayarlar gecikmesini gidermek için Powertools kökleri hızlı atlandı.
+- `composer` >20 MB dosya sürükle-bırak ve yapıştırma yönlendirmesi düzeltildi, dikte OAuth kapsamları geri yüklendi ve geçişte belirteç temizliği eklendi (PR #343); v2.38 kenar çubuğu simge ve metin hizalaması düzeltildi (PR #376); uzun sohbet niyet tahmini ile GPT-5.5/5.6/6.x hafif akıl yürütme ve Gemini 4 `xhigh` desteği geliştirildi (#374, #358, PR #357 ve #359).
+- `lifecycle` `.gemini` ve `antigravity` sembolik bağlantıları ile birimler arası `EXDEV` güvenli yedekleme/kurulum/geri alma desteklendi (#336, PR #353); macOS doğrudan başlatıcı kullanımı ve kaldırma notları eklendi (#378).
+- `accounts` JWT e-posta geri dönüş tanıma ve oturum açma ekranında 13 dilde önceki hesabı manuel kurtarma eklendi (#367, PR #368); SSH uzak pencerelerinde TPS ve bağlam kapasitesi geri dönüşleri düzeltildi (#373).
+- `ui` Fiyatlandırma canlı modellere göre dinamik filtrelendi ve süresi dolan promosyon anahtarı gizlendi, iç mavi odak halkası olmayan yerel hap arama çubukları ve sabit tablo satır yükseklikleri uygulandı, Genel Bakış’ta tamamlanmış atanmamış alt aracılar gizlendi (**Atanmamışları temizle** eklendi).
+
+### v2.19.15
+
+**Acil uyumluluk ve hata düzeltmeleri**
+- `compat` Antigravity v2.38.0 yatay `group/plugin-row` sarmalayıcısına uyum sağlandı; Powertools ve Çalışan grubu yeniden dikey sıralanır (#338, #341, #360, PR #340 / #355).
+- `sidecar` Duraklatma kartına Powertools’u yeniden etkinleştirme düğmesi eklenerek yeniden başlatma kilitlenmesi giderildi (#351).
+- `accounts` Windows kimlik bilgisi `Marshal.Copy` işlemi `AgyWinCred` C# sınıfına taşınarak Electron Node hesap ekleme hatası düzeltildi (#369).
+- `lifecycle` Kurulum sırasında yeniden başlayan eski sidecar durdurulur ve `bootBundle` başlangıçta dondurulur.
+- `composer` Yerel öneriler veya `@` menüsü görünürken niyet tahmini katmanı ve `Tab` geri çekilir (#366).
+- `editor` Çalışan veya onay bekleyen turlarda satır içi düzenleme engellendi ve giriş kutusu kurtarması güçlendirildi (#326).
+- `subagents` `transcript.jsonl` araç çağrılarını kestiğinde `transcript_full.jsonl` sonundan en fazla 512 KiB okunur (#325).
+- `ui` Hale SVG yatay daralması (PR #330) ve renkli kullanıcı balonu üst parlaması (PR #328) giderildi; saat sütunu 164px oldu (PR #347).
+- `updater` Uygulama içi güncelleme doğrulamasında GitLens üst verileri tolere edildi (PR #339).
+- `i18n` Ana sayfa karşılaması ve 4 yerel öneri 13 dilde yerelleştirildi, zh-TW kullanıcı adı aynen korundu (PR #333).
+
+### v2.19.14
+
+**Hata düzeltmeleri ve iyileştirmeler**
+- `updates` Windows canlı güncelleme işlemini Explorer üzerinden başlatarak ana uygulamanın Job Object kapsamından çıkarmak, işlemin hazır olduğunu doğrulamak ve yarıda kesilen kurulumları otomatik ve atomik olarak geri almak (#319).
+- `accounts` Windows kimlik bilgisi kasasındaki toplu sorgu ve incelemeleri engelleme olmadan eşzamansız çalıştırmak (PR #318).
+- `database` Boş ve eksik WAL dosyaları için aynı SQLite önbellek damgasını kullanmak (PR #310).
+- `ssh-remote` Artımlı sorgu `unchanged` döndürdüğünde önbellek işlemesini atlamak ve kalıcı SSH bağlantılarında sıkıştırmayı etkinleştirmek (#324).
+- `external-agent` Yerel Codex harici alt aracıları için izin üst sınırını sıkılaştırmak ve `full-access` iznini açıkça etkinleştirme şartı koymak (PR #311).
+- `external-agent` Birden çok konuşma paralel çalıştığında konuşması belirlenemeyen harici alt aracıları “Atanmamış” grubunda göstermek (#312).
+- `ui` Genel Bakış’ta yerel Codex’in 5 saatlik ve haftalık kalan kota rozetlerini isteğe bağlı göstermek. Varsayılan olarak kapalı (#316).
+- `ui` Kenar çubuğundaki izleme grubunda yerel yazı tipi boyutunu kullanmak (#321), okunan öğeleri elle kaldırılana kadar tutma seçeneği eklemek (#317) ve `/btw` yan sorularını girintili alt satırlarda göstermek (#315).
+- `accounts` Risk, hesap ekleme ve hesap değiştirme pencerelerini `document.body` içinde açarak açılır panelin bu pencereleri kırpmasını önlemek (#320).
+- `ui` Güvenli bağlantıların bağlam menüsündeki “Şurada aç” ve “Yerleşik Tarayıcı (Varsayılan)” seçeneklerini yerelleştirmek (#309).
+
+### v2.19.13
+
+**Hata düzeltmeleri ve iyileştirmeler**
+- `accounts` Her pencerede etkin hesap ve kota sahibi doğrulanır, kimlik bilgileri yeniden uygulanabilir ve macOS hesap değişimi uygulama kapanana kadar ertelenir (PR #300, @yulong-ge).
+- `sidebar` Kenar çubuğu izleme grubunun sağ tık menüsünde yerleşik konuşma eylemleri kullanılabilir (PR #302, @openai0229).
+- `translation` Başlık çevirisi `annotations.title` alanına öncelik verir, sabitlenmiş konuşmaları atlar ve akıl yürütme modellerine daha fazla belirteç ayırır (#304).
+- `auto-commit` Otomatik commit için açılan geçici konuşmalar (`trajectoryType === 23`) yerleşik iş akışına bırakılır (#305).
+- `prediction` Niyet tahmini uzun girdilerin başını ve sonunu korur ve daha kesin talimatlar kullanır (#306).
+- `subagents` Harici Codex alt ajanları görselleri (`--image`) ve sürdürülemeyen geçici oturumları (`--ephemeral`) destekler (#307).
+- `install` Paketle gelen MCP ve beceriler, harici alt ajan ve yanıt dalı ayarlarıyla eşitlenir. Kurallar ayrı yönetilir ve SHA-256 önbelleği ayarları güncellemeler boyunca korur (#308).
+
+### v2.19.12
+
+**Hata Duzeltmeleri ve Salt Okunur Gozlemlenebilirlik**
+- `accounts` PR #296 eklendi: aktif hesap canli `capabilities().email` ile hizalandi, `credentialMismatch` uyarilari korunup satir ici gosterildi ve POSIX dis anahtar degisikligi kurtarmasi duzeltildi
+- `progress` Yerel calismaya hic mudahale etmeyen salt okunur akis kesintisi (`stream idle timeout` / `unexpected EOF`) siniflandirmasi ve 90sn sessizlik ipucu eklendi (#297)
+- `ui` PR #236 eklendi ve guclendirildi: Linux X11 cercevesiz pencere viewport tasmasi (zoom-out korumasi ile) duzeltildi; Windows ve macOS etkilenmez
+
+### v2.19.11
+
+**Arayuz Cilasi ve Hata Duzeltmeleri**
+- `outline` Dar/bolunmus gorunumlerde `.invisible` ile gizlenen yerel Antigravity sohbet gezginini CSS ile korur (temiz sol boslukla) ve yedek anahatti ince yerel cizgilere donusturur (#280)
+- `subagent` Yinelenen ve sabit kodlu Codex `service_tier` secenekleri duzeltildi: yalnizca Codex CLI `serviceTiers` degerlerini (`Fast` / `Ultrafast`) okur, desteklemeyen modellerde satiri gizler ve model degisiminde gecersiz degeri temizler (PR #295)
+
+### v2.19.10
+
+**Yeni Özellikler**
+- `subagent` Codex `service_tier` (hız kademesi) ayarı ve MCP geçersiz kılma desteği 13 arayüz dilinin tamamında yerelleştirme ile eklendi ve güçlendirildi (PR #295)
+
+**Hata Düzeltmeleri ve Güvenilirlik**
+- `proxy` Uzak `http://` proxy yönlendirmesi desteklendi, `createProxyFetcher` içine önbellekli işletim sistemi sistem proxy geri dönüşü eklendi ve Codex alt süreçlerine proxy ortam değişkenleri enjekte edildi (#291)
+- `updates` `!canInstall` güncelleme sonuçları için 15 dakikalık kısa yeniden deneme TTL süresi uygulandı ve reddedilen `HEAD` varlık yoklamaları için `Range: bytes=0-0` ile `GET` geri dönüşü eklendi (#283)
+- `outline` Dar ve sağ panelli düzenlerde gizli (`invisible`) yerel sohbet ana hattı devralındı ve `MutationObserver` / `ResizeObserver` ile izleme eklendi (#280)
+- `composer` Yalnızca `/btw` yan soru etkinliği ana giriş alanı çalışma ışınından hariç tutulurken gerçek alt ajanların ışığı ve kenar çubuğu takibi korundu (#289)
+
+### v2.19.9
+
+**Yeni Özellikler**
+- `composer` Bağlam ve oturum istatistiği açılır panelleri geliştirildi: genişletilebilir bağlam alt kategorileri (`skills` tekilleştirmesi ve doğru oransal paylaştırma ile), mini grafik altında yükseklik sıçraması yapmayan kalıcı ayrıntı şeridi (çıktı, TTFT, yeniden denemeler ve Akış / Uçtan uca etiketi), TTFT yüzdelik dilim (`Son | P50 | P90 | Ort.`) ve tahmini önbellek tasarrufu ipuçları, hata özetiyle otomatik yeniden deneme sayısı ve çok modelli oturumlar için varsayılan olarak daraltılmış model dağılımı eklendi (#264)
+- `overview` Çapraz filtreleme, tek tıkla detay geçişi ve kompakt 2 kartlı dağılım eklendi: proje, model veya cihaza tıklayarak kapatılabilir filtre çipleri ve eski filtre temizliği ile Genel Bakışı filtreleyin, projeler, modeller ve hatalardan İstekler / Hatalar görünümüne tek tıkla geçin, tam sayfa ve hızlı açılır pencerede sekme değiştirirken Genel Bakış filtre ve görünüm durumunu koruyun, model istatistikleri tablosunda `P50 / P90` TTFT ve token ayrımı ipuçlarını görün, kullanım ve cihaz dağılımlarını yan yana Token / Maliyet kartlarına ayırın ve fiyatlandırılmış istek kapsamı ile paylaşımsız havuz haftalık dönem notlarını görüntüleyin (#275)
+
+### v2.19.8
+
+**Yeni Özellikler**
+- `paste` Çok büyük pano düz metin yapıştırma desteği (1-32 MiB) eklendi: 1-32 MiB boyutundaki yapıştırılan düz metni otomatik 14 gün / 256 MiB temizleme ile PowerTools yerel veri dizinine eşzamansız olarak kaydeder ve 13 arayüz dilinin tamamında dosya başvurusu olarak ekler (PR #265, teşekkürler @LeonMinGod)
+
+**Hata Düzeltmeleri ve Güvenilirlik**
+- `composer` Yardımcı sıkıştırma ve sıfır çıktılı istekler hız istatistikleri ile mini grafiklerden filtrelendi, pencere ortalamaları hizalandı, saniye altı TTFT `xxxms` biçiminde gösterildi, sıkıştırma öncesi eski önbellek çubukları bastırıldı, kapasite aşımında tam hata halkası çizildi, renk örneği dizinleri hizalandı, 1M pencereler için `<0.1%` gösterildi, `SpeedIcon` logaritmik ölçeğe alındı, düşünme tokenları 13 dilde açıklama ile girintilendi ve letterbox SVG üzerine gelme koordinatları düzeltildi (PR #260, #261, #262, teşekkürler @GavinYeow123)
+- `overview` Dolar altı maliyet mini grafiklerinin düzleşmesi, yıllık ısı haritasında gelecek tarih ve görünür pencere ölçeklendirmesi, fiyatlandırılmamış projelerde `-`, 6. sıradan sonra `__other__` vurgulaması ve gün altı araç ipuçları, 0 token boş başlıklar, `yesterday`/`24h` aralık özetleri, geçersiz hesap filtresi geri dönüşü, >100k istek yığın taşması, takma ad/cihaz adı çeviri koruması ile model enum tamamlama ve yedek kimlikler düzeltildi (PR #273, #274, teşekkürler @GavinYeow123)
+- `quota` Haftalık kotada `expired` ve `unstarted` durumları 7 günlük sınırlama ile ayrıldı, tam geçmiş veritabanı taraması olmadan hedefli WAL/24h ve sınırlı klasör eş manuel yenilemesi eklendi, Genel Bakış ve Sağlık ekranlarında `recorded`/`retryErrors` ile akış öncelikli `avgTps` hizalandı (#276, teşekkürler @GavinYeow123) ve pencere gizliyken veya pano dışı sekmelerde 15 sn pano yoklaması duraklatıldı (#275, teşekkürler @GavinYeow123)
+- `session` `telemetry` token toplamları SQLite `requests` tablosuyla hizalandı, `errorCount` tekilleştirildi, akış dışı ve kontrol noktası süreleri `modelTimeMs` değerine eklendi, fiyat/kur okumaları `mtimeMs:size` ile önbelleğe alındı ve yerel durum önbelleğine UTC tarihi eklendi (#263, teşekkürler @GavinYeow123)
+- `accounts` Aday aramasından önce ve sonra ile geri sayım yürütülmeden önce `stillDepleted()` yeniden doğrulanır ve tek gruplu senaryolarda `active` geri dönüşü sağlanır (PR #259, teşekkürler @yulong-ge)
+- `sidebar` Çok sekmeli yan soru DOM/fiber tanıma ve paylaşılan sağlayıcı temizliği güçlendirildi (#272, teşekkürler @foreverchen9)
+
+### v2.19.7
+
+**Yeni Özellikler**
+- `accounts` Ayarlar -> Hesaplar -> Otomatik geçiş altına 13 arayüz dilinin tamamında yerelleştirilmiş "Tetikleyici kota grubu" (`autoSwitchQuotaGroup`: `any` / `active` / `gemini` / `claude`, varsayılan `any`) seçeneği eklendi; hangi kota grubunun %5 ön kontrollerini, tükenme anında otomatik geçişi ve aday sıralamasını tetikleyeceğini belirler (#250, teşekkürler @Ceasers)
+
+**Hata Düzeltmeleri ve Güvenilirlik**
+- `quota` Kısa süreli `remainingFraction` sıçraması veya dalgalanmasında `segDelta` çift sayımı, tekdüze azalan kontrol noktalarıyla bitişik aralık teleskoplaması ve güçlendirilmiş `cycleStartMs` kırpması kullanılarak düzeltildi (#253, teşekkürler @fanchengliu)
+- `sidebar` Sohbet değiştirildikten sonra arka planda çalışan `/btw` yan soru görevleri Kenar çubuğu çalışan sohbetler grubunda görünür tutulur (4 sn kısıtlamalı yoklama ve 60 sn süre aşımı) (#252, teşekkürler @Ceasers); Beta AI aktif tur kontrolleri mevcut sohbetle sınırlandırılarak arka plan görevlerinin boşta veya yeni sohbetleri kilitlemesi önlendi (PR #257, teşekkürler @nyt999sq)
+- `ui` Kalan kota ilerlemesinin net okunması için kısmi veya boş giriş alanı kota halkalarının arkasına temaya uyumlu sade bir kapalı arka plan izi eklendi; pencere odaksız ancak görünür durumdayken çalışma ışını yarıda donmak yerine ~20fps değerine kısıtlanır, gizlendiğinde ise tamamen duraklatılır (#254, teşekkürler @axunhiro-source)
+- `windows` Ana pencerenin hemen görünmesi için Windows doğrudan başlatma kısayolları Antigravity uygulamasını `windowsHide: false` ile başlatır (#256, teşekkürler @sfgawrgarf)
+- `subagent` Codex kataloğu için `models_cache.json` (4 MiB sınırı) ve `[desktop] enabled-reasoning-efforts` geri dönüşleri ile 15 sn bozulmuş `config.toml` önbellek TTL süresi eklendi; kayıtlı Codex akıl yürütme düzeyi korunurken yapılandırılmamış model için bozulmamış uyarı (13 dil) ve `SubagentWorkspaceView` içinde canlı `phase` eşitlemesi sağlandı (PR #255, teşekkürler @nyt999sq)
+
+### v2.19.6
+
+**Yeni Özellikler**
+- `overview` Genel Bakış içindeki Model istatistikleri tablosuna, 13 arayüz dilinin tamamında "Maliyet" sütununun hemen sağına "Ort. TTFT" (`Avg TTFT`) sütunu eklendi; gerçek akış örnekleri mevcut olduğunda arabelleğe alınmış kuyruk boşaltmaları (`isBufferedTailFlush`) otomatik olarak hariç tutulur (PR #234, teşekkürler @qimengdunjia; arabellek kuyruğu filtrelemesi PR #239'dan esinlenilmiştir, teşekkürler @Hi-Jiajun)
+- `sync` Farklı hesaplarla tek bir aile kotasını paylaşan eşitlenmiş cihazlar için Çoklu cihaz kullanım eşitlemesi altına varsayılan olarak kapalı "Paylaşılan kota havuzu (Aile Grubu)" anahtarı eklendi; aynı zamanda "Tüm hesaplar" haftalık kota filtrelemesi ve gecikmeli eşitlemede `remoteGapLocked` kurtarma sorunu düzeltildi (#237, teşekkürler @Fang-Zang)
+
+**Hata Düzeltmeleri ve Güvenilirlik**
+- `subagent` MCP stdio 150 sn+ kapanma kilitlenmesi, Shell/Codex torun süreç stdio boru takılması, sınırsız `Retry-After` beklemeleri, sıkıştırma `max_completion_tokens` geri dönüşü ile UTF-8 sınır kesilmesi ve `live-status.json` süreçler arası yarış durumları giderildi (#244, teşekkürler @GavinYeow123); Codex etkinlik dışı izleyici varsayılanı 15 dakikaya çıkarıldı, rollout dosyası büyüme nabzı ve yapılandırılabilir `idleTimeoutMs` eklendi (#247, teşekkürler @SmileYangzy)
+- `backend` 7 temel arka uç uç durumu çözüldü: hesap yeniden yüklenirken `availableModels` kalıcılığı, `parseSessionData` `workspace` dışa aktarımı, Codex `app-server` `SIGKILL` yükseltmesi, çevirmende CRLF Markdown kod çiti işleme, yerelleştirilmiş sürüm notları eksik önbellek anahtarı uyuşmazlığı, Sidecar ayar yazma koruması ve sonlu sayı/tarih kontrolleriyle en uzun önek model fiyatlandırması (PR #241, teşekkürler @GavinYeow123)
+- `ui` Tamamlanan `ProgressOrb` üzerine gelindiğinde oluşan 60fps RAF sızıntısı, `ComposerWorkingBeam` 2Hz `MutationObserver` fırtınası ile WebGL bağlam kaybı geri dönüşü, gizli pencerede 4Hz uyarı yoklaması ve kenar çubuğu sürükleyerek boyutlandırma takılması düzeltildi (PR #242, teşekkürler @GavinYeow123); Antigravity yerleşik tarayıcısının `WebContentsView` katmanının sabitlenmiş alt ajan panelini kapatması önlendi (#248, teşekkürler @SmileYangzy)
+- `windows` Windows doğrudan başlatma kısayolları için paketle gelen `%APPDATA%\Antigravity\bin\agy-node.cmd` dosyasına geri dönüş eklendi (PR #240, teşekkürler @statertly-pixel) ve `conhost.exe` sürecinin arkada kalmak yerine temiz biçimde kapanması için Windows yeniden başlatma çalışanı `cmd.exe` sürecinden ayrıldı (#238, teşekkürler @sfgawrgarf)
+- `security` Dinamik olarak güncellenen i18n öznitelikleri korundu, otomatik izin vermede `once -> session` yetki yükseltmesi engellendi ve vekil URL kimlik bilgisi sansürleme, IPv6 `CONNECT` ile RFC 1928 SOCKS5 işleme güçlendirildi (PR #243, teşekkürler @GavinYeow123); RPC bağlaması öncesinde açık CDP hub yoklaması zorunlu kılındı, uzak veya yoklanmamış pencerelerde `file.*` RPC çağrıları korundu, doğrudan kaynaklar arası yönlendirmelerde `x-api-key`/`x-goog-api-key` başlıkları kaldırıldı ve macOS başlatıcı temizliği ile Windows `.cmd`/ADS kontrolleri sıkılaştırıldı (#246, teşekkürler @GavinYeow123)
+- `perf` Konuşma kaydı araması, JSON kaçışlı sorgu ön filtresi ve doğru son tur/başlık kurtarma ile bütçeli eşzamansız G/Ç yapısına yükseltildi; veritabanı ayrıştırma önbelleği `subagents.stats` dosya damgası önbelleklemesiyle 128 girdili LRU'ya çıkarıldı, `usage-sync` önbelleği sahipsiz SSH anlık görüntü temizliğiyle sınırlandırıldı ve çalışma alanı araçlarında 10 MiB dosya sınırı ile Worker yalıtımlı düzenli ifade zaman aşımları zorunlu kılındı (#245, teşekkürler @GavinYeow123)
+
+### v2.19.5
+
+**Yeni Özellikler**
+- `i18n` Yerel menüleri, ayarlar sayfasını, geri sayımları ve düşünme çevirisi atlama algılamasını kapsayan Tayca (`ไทย`, 13. arayüz dili) eklendi (PR #232, teşekkürler @EEMEEMMEEx)
+- `pricing` Canlı döviz kuru gösterimi 16 küresel para birimine (`USD`, `CNY`, `HKD`, `TWD`, `EUR`, `GBP`, `JPY`, `KRW`, `THB`, `SGD`, `CAD`, `AUD`, `BRL`, `TRY`, `VND`, `RUB`) genişletildi; `JPY`/`KRW`/`VND` için ondalıksız otomatik biçimlendirme ve eski `fx-rate.json` önbellekleriyle geriye dönük uyumluluk sağlandı (PR #232 temel alınarak genişletildi, teşekkürler @EEMEEMMEEx)
+
+**Hata Düzeltmeleri**
+- `quota` Arka plan kota eşitleme ilkesi sıkılaştırıldı: periyodik arka plan yoklaması, her tur sonundaki eşitleme ve Genel Bakış'ın normal açılışı artık arka planda otomatik olarak `forceRefresh: true` tetiklemeden yalnızca istemcinin yerel `language_server` önbelleğini okur; kota göstergeleri ile otomatik hesap değiştirme kapalıysa ve panel açık değilse arka plan yoklaması durdurulur; elle yenilemeye 30 saniyelik, kota tükendiğinde otomatik hesap değiştirme doğrulamasına ise 5 dakikalık bekleme süresi eklendi (#231, teşekkürler @xCube007)
+- `ui` Ayarlar sayfasındaki ana satırlar ile alt çekmece başlıkları, kaydırıcı etiketleri ve açıklama metinlerinin yazı tipi boyutu, kalınlık ve satır yüksekliği hiyerarşisi birleştirildi; macOS ve diğer platformlarda alt öğe etiketlerinin üst satırlardan daha kalın veya sıkışık görünmesi giderildi (#225, teşekkürler @inkcoalw-arch)
+
+### v2.19.4
+
+**Hata Düzeltmeleri**
+- `updates` Windows uygulama içi güncellemelerinde aday sidecar `/health` denetimi zaman aşımına uğradığında oluşan hatalı geri almalar düzeltildi: geri dönüş olarak yerel loopback CDP üzerinden çalışan işleyici sürümü, paket parmak izi ve sağlıklı durum doğrulaması yapılırken doğrulama öncesinde ve sonrasında aynı aday sidecar PID'sinin ve kimliğinin etkin kaldığı teyit edilir (PR #213 uyarlaması ve yoklama sonrası PID doğrulaması ile, teşekkürler @xiaojinlucky)
+- `windows` `$env:APPDATA` ve `node --version` kullanılarak `install.ps1` / `uninstall.ps1` betiklerinin PowerShell `ConstrainedLanguage` modunda hata vermesi düzeltildi; `Add-Type` ConstrainedLanguage ilkesi tarafından engellendiğinde `credential-vault` için maskelenmiş tanılama kayıtları ve yönlendirici arayüz uyarıları eklendi (#210, teşekkürler @Ceasers)
+- `progress` İşletim sisteminde azaltılmış hareket etkin olsa bile 3D görev ilerleme küresi açıkken animasyonun sürmesi sağlandı (#174 ile uyumlu); pencere odağı kaybolduğunda veya gizlendiğinde otomatik duraklatma korundu (#215, teşekkürler @Myoontyee)
+
+### v2.19.3
+
+**Hata Düzeltmeleri**
+- `sync` `set-dir --disable` veya `add-ssh --disable` verildiğinde `scripts/sync.mjs` betiğinin anında eşitleme çalıştırması düzeltildi; eşitleme koordinatöründe yerel anlık görüntü dışa aktarımları sıraya alındı ve yayımlamadan önce etkinleştirme bayrağı ile yapılandırma sürümünün yeniden denetlenmesi sağlandı (#180, teşekkürler @csszyft)
+- `quota` Fiyatlandırılmamış model isteklerinin token sayıları, istek sayıları ve kontrol noktalarından düşürülmesi durdurularak yeni eklenen modellerin yanlış uzak kullanım farkı algılaması tetiklemesi önlendi; fiyatlandırma sağlanana kadar USD tahmini duraklatılırken token tahminleri etkin tutuldu (#182, teşekkürler @csszyft)
+- `subagent` Seri MCP dağıtımı altında anında engellemeyen başlatma ve durum denetimleri için `external_worker_run` içinde `waitMs: 0` ve `async: true` desteği eklendi; belirtilmeyen `cwd` değerinin eklenti kurulum dizinine geri dönmesi önlendi (#183, teşekkürler @GavinYeow123)
+
+### v2.19.2
+
+**Yeni Özellikler**
+- `updates` **Ayarlar -> Hakkında** bölümüne SemVer 2.0 ön sürüm karşılaştırması, kanala göre önbellek yalıtımı, Kararlı kanala dönerken sürüm düşürmeme davranışı ve kompakt Beta rozetleriyle "Kararlı (Stable)" / "Beta" çift güncelleme kanalı eklendi
+- `progress` "Görev ilerlemesi" altına, düzen kaymasına yol açmadan 3D küre tuvalini devre dışı bırakıp animasyon döngüsünü temiz biçimde durduran "3D durum küresini göster" (`progressOrb`) alt anahtarı eklendi (#205, teşekkürler @lkw0831)
+
+**Hata Düzeltmeleri**
+- `updates` Powertools TUN'suz proxy ve ortam değişkeni proxy'leri ayarlanmadığında işletim sistemi proxy'sine (Windows/macOS/Linux) otomatik geri dönüş, sistem proxy'sine ulaşılamadığında ise doğrudan bağlantıya otomatik geçiş sağlandı (#203, teşekkürler @notsoabstract)
+- `sidebar` 150ms içinde ayrılma veya satır dışı hedeflere geçiş sırasında kenar çubuğu üzerine gelince yanıt önizleme kartlarının açık takılı kalması düzeltildi; işaretçi hareketi sınır korumaları ve sahipsiz kart temizliği eklendi (#207, teşekkürler @Hibioru421)
+- `sidebar` "Yerel dört nokta döndürücüyü gizle" seçeneğinin izleme grubu döndürücüsü ile etkin alt görev ve alt ajan satırı döndürücülerini gizleyememesi düzeltildi (#202, teşekkürler @foreverchen9)
+- `host` Aynı sürümün üzerine yazarak yapılan kurulumların yeniden başlatma gerekmeden arayüzü anında yeniden yüklemesi için canlı enjeksiyona `bundleHash` içerik parmak izi eklendi
+
+### v2.19.1
+
+**Yeni Özellikler**
+- `custom-css` Varsayılan olarak kapalı, kalıcı ve anında yeniden yüklenen Özel CSS düzenleyicisi (`custom.css`) ile AI istem yardımcısı eklendi (#184 / PR #187, teşekkürler `@csszyft`)
+- `subagent` Metin seçiminde açılan yüzen "Alıntıla" düğmesi ve devam mesajı giriş kutusu alıntı etiketleri, yerel daraltılabilir araç grupları, 24 öğelik LRU ayrıntı önbelleği ve tamamlananları temizleme düğmesi eklendi (PR #185, teşekkürler `@csszyft`)
+- `subagent` Kalp atışı zaman aşımı/yeniden deneme destekli 4 protokollü Direct-API SSE akışı ve model bağlam penceresi kataloğuyla otomatik bağlam sıkıştırma eklendi (PR #185, teşekkürler `@csszyft`)
+- `turn-meta` Bağımsız manuel `/compact` tur maliyeti kullanıcı balonunun altında sağa hizalı olarak gösterildi ve sıkıştırma tahminlerini bozmamak için boş, başarısız veya 429 yanıtları filtrelendi (PR #190, teşekkürler `@csszyft`)
+- `updates` **Ayarlar -> Hakkında** bölümündeki sürüm notları `docs/README_<LANG>.md` dosyalarından 12 dilin tamamı için iki dilli geri dönüş ve engellemeyen tembel yükleme desteğiyle yerelleştirildi (PR #198, teşekkürler `@nhattuan612`)
+
+**Hata Düzeltmeleri**
+- `update` Sürümler arası paket doğrulaması (`crossVersion`) ayrıştırıldı, "İndiriliyor..." durumunda takılı kalmak yerine güncelleme hatalarının doğrudan gösterilmesi sağlandı, `update-worker.log` ile ölü çalışan hızlı hata tespiti eklendi ve indirme güncelleme şeridine kapatma düğmesi yerleştirildi (#177, #193, #197 / PR #191, teşekkürler `@jakero`)
+- `subagent` Sağdaki Powertools alt ajan genel bakışı ve sabitlenmiş yan panel kesin biçimde etkin sohbete kapsamlandırıldı (boş oturum geçişlerinde otomatik gizleme, sohbet başına geri yükleme ve satır içi "Mevcut / Tümü" geçişiyle), eşzamanlı üst oturum ilişkilendirmesi güçlendirildi, kullanıcı balonu köşe kırpılması ile flex yatay taşması düzeltildi ve "Alıntıla" ile "Web Araması" için satır içi SVG simgeleri kullanıldı
+- `subagent` Windows npm genel `codex.exe` shim algılaması Store MSIX ACL ipucuyla düzeltildi (#176 / PR #186, teşekkürler `@GavinYeow123`), sabit kodlanmış `maxTokens` üst sınırları boş akıl yürütme korumasıyla kaldırıldı (PR #178, teşekkürler `@csszyft`), Gemini `thoughtSignature` ile yerel `functionCall.id` alanları açık `syntheticId` etiketiyle korundu (#181 / PR #194, teşekkürler `@BigApple12138`) ve doğrudan `http://` özel AI sağlayıcı uç noktalarına izin verildi (#201)
+- `ssh` & `translate` `lib/native-client.js` içindeki eksik `reconnectSshWindow` dışa aktarımı (#170 / PR #171, teşekkürler `@qimengdunjia`), `lib/translator.mjs` içindeki `useCache`/`kind: 'title'` ve Sidecar ayar senkronizasyonu geri yüklendi (PR #175, teşekkürler `@everlst`)
+- `accounts` Windows yeniden başlatma güvenliği güçlendirildi (Junction/reparse-point denetimleri, makbuz doğrulaması, `runSwitchExclusive` kilidi, Win32 `1168` ayrımı) ve hesap değiştirme yeniden başlatmalarında gönderilmemiş giriş kutusu taslakları VBScript olmadan korundu (#188 / PR #189, teşekkürler `@csszyft`)
+- `ui` & `i18n` Beta Ayarları bölüm başlıklarındaki yinelemeler ("Çeviri" / "Yardım ve ajanlar") kaldırıldı, QuickPopover Ayarları flex-shrink kırpılması ile tüm dillerde "İstekler" tablosundaki zaman damgası/model sütunu çakışması düzeltildi (PR #199, teşekkürler `@jakero`) ve 12 dilin tamamındaki eksik yerel arayüz çevirileri tamamlandı (PR #192, teşekkürler `@Assistest`)
+
+### v2.19.0
+
+**Yeni Özellikler**
+- `overview` Genel Bakış'a proje/çalışma alanı kullanım halka grafiği ile Tokenlar, İstekler ve Maliyet arasında geçiş yapılabilen 28 yuvalı etkinlik ısı haritası listesi eklendi (PR #167, teşekkürler `@hankexu`)
+- `ssh` Linux SSH pencerelerinde uzak çoklu hesap kimlik bilgileri için şifreli yedekleme, yeniden bağlantılı hesap değiştirme ve istek aralığına göre kullanım ilişkilendirmesi desteklendi (#170 / PR #171, teşekkürler `@qimengdunjia`)
+- `sidebar` Kenar çubuğundaki sabitlenmiş "Çalışıyor" izleme grubuna okunmamış sohbetleri isteğe bağlı koruma, sürükleme veya klavyeyle yükseklik ayarı ve üzerine gelince yanıt önizlemesi eklendi (#165 / PR #172, teşekkürler `@FlowerOfFire`, `@openai0229`)
+- `translate` Gelişmiş bölümüne mevcut veya kullanıcının düzenlediği başlıkları ezmeden yeni sohbet başlıklarını yerel API ile yeniden adlandıran isteğe bağlı otomatik çeviri eklendi (PR #175, teşekkürler `@everlst`)
+- `auto-allow` İstatistik ve Sohbet bölümüne yapılandırılabilir kapsam ve yalnızca Turbo modu kısıtlamasıyla varsayılan olarak kapalı izin istemlerini otomatik onaylama özelliği eklendi (PR #166, teşekkürler `@shusfun`)
+- `windows` TUN'suz proxy ayarlarına soğuk başlangıçta yeniden başlatmaya gerek kalmadan proxy ve hata ayıklama bayraklarını uygulayan tek adımlı Windows masaüstü doğrudan başlatma kısayolu eklendi (#168, teşekkürler `@wuyi-levard`)
+- `ui` Dar pencere düzenleri, yönlü sekme içerik geçişleri, birleşik açılır kart kapanış animasyonu ve sabitlenen filtre çubukları iyileştirildi (PR #162, teşekkürler `@ChouChiu`)
+
+**Hata Düzeltmeleri**
+- `subagent` Sabitlenmiş alt ajan paneli yalın başlık çubuğu ve ortalanmış 680px sütunla yerel stile hizalandı; üst çubuktaki gereksiz "Alt Ajanlar" sekmesi kaldırıldı
+- `subagent` Canlı Codex rollout `last_token_usage` ve `model_context_window` değerlerini okuyup ayrılmış Anthropic önbellek tokenlarını toplayarak alt ajan bağlam penceresi telemetrisi düzeltildi
+- `subagent` Ayrıştırılmış arka plan yürütmesi, `waitOnly` devam ettirme ve etkinlik kesintisi gözetleyicisiyle uzun süren harici alt ajanların 3 dakikalık MCP sınırında iptal olması önlendi
+- `quota` Yeni giriş yapılan ve önceden kullanılmış hesaplardaki düşük kota tahmini düzeltildi: uzak kullanım farkı işaretleri 16 kontrol noktasının ötesinde saklandı, ilk örnek algılaması esnetildi ve doğrulanmış yerel artış dilimlerine öncelik verildi
+- `accounts` 3'ten fazla hesap kaydedildiğinde kenar çubuğu hesap açılır penceresi satırlarının sıkışıp üst üste binmesi önlendi (#173, teşekkürler `@onekuta`)
+- `tooltip` İmleç hedeften veya pencereden ayrıldığında tur alt bilgi araç ipuçlarının her zaman kapanması sağlandı (#169, teşekkürler `@Hibioru421`)
+- `motion` İşletim sisteminde azaltılmış hareket açık olsa bile kullanıcının açıkça etkinleştirdiği giriş kutusu ve kenar çubuğu ışın animasyonlarının oynatılması sağlandı (#174, teşekkürler `@YttriumWillow`)
+- `windows` ASCII olmayan kullanıcı adları Antigravity'nin `agy-node.cmd` dosyasını bozduğunda kurulu `sidecar.json` dosyasının yerel ASCII yolundaki `node.exe` dosyasına otomatik yönlendirilmesi sağlandı (#138, teşekkürler `@xyjddd`)
+
+**Performans**
+- `motion` Pencere gizliyken veya odak dışındayken giriş kutusu çalışma ışını ve 3B ilerleme küresi çizimi otomatik olarak duraklatıldı (PR #162)
+- `sidebar` Üzerine gelince yanıt önizlemesi için tüm `document.body` alt ağacı yerine daraltılmış DOM gözlem kapsamı kullanıldı
+
+### v2.18.0
+- **Alt Ajanlar (Powertools) (Beta, varsayılan kapalı)**: Yerel depo okuma/yazma, test ve inceleme görevlerini resmi MCP (`agy-powertools_external`) ve aşamalı Skill üzerinden yerel OpenAI Codex'e (bağımsız `codex` CLI ile Windows Store / macOS `Codex Desktop` gömülü ikililerini otomatik algılar; büyük/küçük harfi koruyan dinamik model keşfi ve model başına akıl yürütme düzeyi sunar) veya 4 protokollü özel sağlayıcılara devreder; sıfır `PreInvocation` kanca yüküyle çalışır.
+- **Yerel sabitlenebilir yan panel, sekmeler ve tam ekran çalışma alanı**: Genel Bakış'a bağlam halkaları ve tam model etiketleriyle kompakt `32px` tek satırlık `Alt Ajanlar (Powertools)` bölümü ekler; tıklandığında yerel yardımcı panel sekme çubuğuyla bütünleşik sabitlenmiş görünümü açar veya düşünme süreci, araç çağrıları, `+X -Y` dosya farkları, bağlam/hız açılır pencereleri, çok turlu devam mesajları ve kopyalanabilir Codex terminal devam komutları için yerel Markdown, daraltılabilir bloklar ve kullanıcı balonlarını yeniden kullanan tam ekran çalışma alanına genişler.
+- **Gelişmiş Direct-API çalışma alanı araçları ve sağlayıcıya özgü yerel web araması**: Direct-API alt ajanları satır numaralı okuma, glob/grep araması, LCS tabanlı kesin satır farkı sayımı, salt okunur araçların paralel çalıştırılması, adım başına atomik oturum kalıcılığı ve OpenAI, OpenAI Responses, Anthropic ile Gemini genelinde otomatik yedek önbellekli yerel web araması sunar.
+
 ### v2.17.3
 - **Uzun yapıştırılan metnin yerel `.txt` ekine otomatik dönüştürülmesi (closes #135)**: **İstatistik ve Sohbet -> Sohbet iyileştirmeleri** altına varsayılan olarak kapalı **Uzun yapıştırılan metni otomatik ekle** anahtarı ve yapılandırılabilir eşik (`1,000` / `2,000` / `4,000` / `8,000` karakter) eklendi; etkinleştirildiğinde ana veya alt ajan yazım kutusuna yapıştırılan uzun düz metinler yerel `pasted-N.txt` eklerine dönüştürülerek yalnızca Antigravity'nin konuşmaya özel `.user_uploaded/` dizininde saklanır (çalışma alanını ve Git'i kirletmez); >1 MB içeriklerde, >=5 mevcut ek varken, görsel/dosya yapıştırmalarında veya kısıtlı SSH pencerelerinde otomatik olarak yerel yapıştırmaya geri döner ve hata durumunda metnin tamamını kurtarır.
 - **İsteğe bağlı çoklu cihaz kullanım eşitlemesi ve Genel Bakış cihaz dağılımı (PR #140 dahil edilip güçlendirilerek, teşekkürler `@oxibys`)**: **Sistem** altına varsayılan olarak kapalı **Çoklu cihaz kullanım eşitlemesi** eklendi; sohbet metinlerini asla eşitlemeden paylaşılan klasör veya SSH üzerinden birden fazla cihazın kullanım ve maliyet istatistiklerini birleştirir ve Genel Bakış'ta **Cihaza göre kullanım** halka grafiği, cihaz filtreleri, istek başına cihaz rozetleri ile [scripts/sync.mjs](../scripts/sync.mjs) komut satırı aracını sunar. Devre dışıyken sıfır G/Ç ve sıfır SSH taraması, SMB/NAS takılmalarını önleyen engelleyici olmayan eşzamansız `sync.status`, uzak JSON beyaz liste doğrulaması ve yol denetimleri, `retryErrors` ve `CHECKPOINT` sıkıştırma uyumluluğu, [atomic-fs.mjs](../lib/atomic-fs.mjs) ile atomik yazım ve 12 dil eşitliği ile güçlendirildi.

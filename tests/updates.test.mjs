@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { checkForUpdates, compareVersions, createUpdateCheckStore, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
+import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
+import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
+import { waitForRuntime } from '../lib/runtime-control.mjs';
+import { awaitUpdateWorkerGrant, launchWindowsUpdateWorker, runUpdateJob, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
   assert.equal(compareVersions('v2.11.0','2.9.9'),1);assert.equal(compareVersions('2.11.0','2.11.0'),0);
@@ -91,6 +98,43 @@ test('createUpdateCheckStore throttles checks by TTL, triggers immediately on An
   }
 });
 
+test('autoCheck retries an unavailable installer after 15 minutes and caches recovery for 12 hours', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-update-asset-ttl-'));
+  try {
+    let clock = 1_795_000_000_000;
+    let checks = 0;
+    const options = {
+      now: () => clock,
+      check: async () => ({ status: 'available', version: '2.17.1', canInstall: ++checks > 1 })
+    };
+    const input = { currentVersion: '2.16.3', autoEnabled: true };
+    const store = createUpdateCheckStore(dir, options);
+    assert.equal((await store.autoCheck(input)).canInstall, false);
+
+    const restored = createUpdateCheckStore(dir, options);
+    clock += 15 * 60_000 - 1;
+    const cachedMiss = await restored.autoCheck(input);
+    assert.equal(cachedMiss.cached, true);
+    assert.equal(cachedMiss.canInstall, false);
+    assert.equal(checks, 1);
+
+    clock++;
+    const recovered = await restored.autoCheck(input);
+    assert.equal(recovered.cached, false);
+    assert.equal(recovered.canInstall, true);
+    assert.equal(checks, 2);
+
+    clock += 12 * 60 * 60_000 - 1;
+    assert.equal((await restored.autoCheck(input)).cached, true);
+    assert.equal(checks, 2);
+    clock++;
+    assert.equal((await restored.autoCheck(input)).cached, false);
+    assert.equal(checks, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('checkForUpdates falls back to GitHub web redirect and .sha256 verification on 403/429 without auth', async () => {
   const options = { currentVersion: '2.16.3', project: { githubUrl: 'https://github.com/owner/repo' } };
   const digest = 'b'.repeat(64);
@@ -150,6 +194,64 @@ test('checkForUpdates falls back to GitHub web redirect and .sha256 verification
       : new Response(null, { status: 302, headers: { location: 'https://github.com/owner/repo/releases' } })
   });
   assert.equal(noRel.status, 'no-release');
+});
+
+test('asset probes retry rejected HEAD requests with a ranged GET and validate every download URL', async t => {
+  const pkg = 'agy-powertools-v2.17.1.bundle.gz';
+  const asset = `https://github.com/owner/repo/releases/download/v2.17.1/${pkg}`;
+  const storage = 'https://release-assets.githubusercontent.com/bundle';
+  for (const scenario of [
+    { head: 405, status: 206, canInstall: true },
+    { head: 501, status: 200, canInstall: true },
+    { head: 'ECONNRESET', status: 206, canInstall: true },
+    { head: 'TimeoutError', status: 206, canInstall: true },
+    { head: 405, location: storage, status: 206, canInstall: true },
+    { head: 405, location: 'https://untrusted.example/bundle', canInstall: false },
+    { head: 501, responseUrl: 'https://untrusted.example/bundle', status: 206, canInstall: false },
+    { head: 404, canInstall: false }
+  ]) {
+    await t.test(JSON.stringify(scenario), async () => {
+      const attempts = [];
+      let cancelled = 0;
+      const result = await checkForUpdates({
+        currentVersion: '2.16.3',
+        project: { githubUrl: 'https://github.com/owner/repo' },
+        fetcher: async (url, init) => {
+          if (url.startsWith('https://api.github.com/')) return new Response(null, { status: 403 });
+          if (url.endsWith('/releases/latest')) {
+            return new Response(null, { status: 302, headers: { Location: '/owner/repo/releases/tag/v2.17.1' } });
+          }
+          if (url === asset + '.sha256') return new Response(`${'a'.repeat(64)}  ${pkg}\n`);
+          assert.ok(url === asset || url === storage, `Unexpected request to ${url}`);
+          assert.equal(init.redirect, 'manual');
+          assert.ok(init.signal);
+          attempts.push([url, init.method, init.headers.Range]);
+          if (init.method === 'HEAD') {
+            if (scenario.head === 'ECONNRESET') {
+              throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: scenario.head }) });
+            }
+            if (scenario.head === 'TimeoutError') throw new DOMException('HEAD timed out', scenario.head);
+            return new Response(null, { status: scenario.head });
+          }
+          if (url === asset && scenario.location) {
+            return new Response(null, { status: 302, headers: { Location: scenario.location } });
+          }
+          return {
+            status: scenario.status,
+            url: scenario.responseUrl || url,
+            body: new ReadableStream({ cancel: () => { cancelled++; } })
+          };
+        }
+      });
+      assert.equal(result.status, 'available');
+      assert.equal(result.canInstall, scenario.canInstall);
+      const expected = [[asset, 'HEAD', undefined]];
+      if (scenario.head !== 404) expected.push([asset, 'GET', 'bytes=0-0']);
+      if (scenario.location === storage) expected.push([storage, 'GET', 'bytes=0-0']);
+      assert.deepEqual(attempts, expected);
+      assert.equal(cancelled, scenario.status ? 1 : 0);
+    });
+  }
 });
 
 test('web fallback enforces origin, tag, checksum, and transient-error guards', async () => {
@@ -298,4 +400,543 @@ test('createUpdateCheckStore preserves cached release notes when web fallback re
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('extractReleaseNotesForLanguage filters bilingual release bodies and preserves single-language notes', () => {
+  const bilingual = [
+    '## 中文更新说明',
+    '- **新增功能**：支持子智能体',
+    '',
+    '---',
+    '',
+    '## English Release Notes',
+    '- **Subagents**: Delegates tasks cleanly'
+  ].join('\n');
+
+  const zhCn = extractReleaseNotesForLanguage(bilingual, 'zh-CN');
+  assert.match(zhCn, /^## 中文更新说明/);
+  assert.doesNotMatch(zhCn, /English Release Notes/);
+
+  const zhTw = extractReleaseNotesForLanguage(bilingual, 'zh-TW');
+  assert.match(zhTw, /說明/);
+  assert.doesNotMatch(zhTw, /English Release Notes/);
+
+  for (const lang of ['en', 'vi', 'fr']) {
+    const en = extractReleaseNotesForLanguage(bilingual, lang);
+    assert.match(en, /^## English Release Notes/);
+    assert.doesNotMatch(en, /中文更新说明/);
+  }
+
+  const single = '## 中文说明\n- 新增功能';
+  assert.equal(extractReleaseNotesForLanguage(single, 'en'), single);
+});
+
+test('extractChangelogSection extracts exact stable and prerelease sections without bleeding or unsafe tag injection', () => {
+  const guideVi = readFileSync(new URL('../docs/README_VI.md', import.meta.url), 'utf8');
+  const section = extractChangelogSection(guideVi, '2.18.0');
+  assert.match(section, /Tác nhân phụ \(Powertools\)/);
+  assert.doesNotMatch(section, /###\s*v?2\.17\./);
+  assert.equal(extractChangelogSection(guideVi, '2.99.99'), '');
+  assert.equal(extractChangelogSection('### v2.18.01\n- Other', '2.18.0'), '');
+
+  // Prerelease semver tags are supported without falsely matching stable versions
+  const mixed = [
+    '### v2.19.0-beta.1',
+    '- Beta preview notes',
+    '',
+    '### v2.19.0',
+    '- Stable release notes',
+    '',
+    '### v2.19.0-beta.10',
+    '- Beta 10 notes'
+  ].join('\n');
+  assert.equal(extractChangelogSection(mixed, '2.19.0-beta.1'), '- Beta preview notes');
+  assert.equal(extractChangelogSection(mixed, '2.19.0'), '- Stable release notes');
+  assert.equal(extractChangelogSection(mixed, '2.19.0-beta.10'), '- Beta 10 notes');
+
+  // Traversal/injection versions are strictly rejected
+  for (const bad of ['../2.18.0', '2.18.0-a..b', '2.18.0-foo/bar', '2.18.0-foo?x=1', '2.18.0-.beta']) {
+    assert.equal(extractChangelogSection(mixed, bad), '', `Expected invalid tag to be rejected: ${bad}`);
+  }
+});
+
+test('fetchLocalizedReleaseNotes supports prerelease tags, rejects unsafe tags, and drains untrusted finalUrl bodies', async () => {
+  const seenUrls = [];
+  const preNotes = await fetchLocalizedReleaseNotes({
+    version: 'v2.19.0-beta.1',
+    language: 'vi',
+    project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+    fetcher: async url => {
+      seenUrls.push(url);
+      return new Response('### v2.19.0-beta.1\n- Bản thử nghiệm\n\n### v2.18.0\n- Cũ', { status: 200 });
+    }
+  });
+  assert.deepEqual(seenUrls, ['https://raw.githubusercontent.com/WhiteBr1ck/agy-powertools/v2.19.0-beta.1/docs/README_VI.md']);
+  assert.equal(preNotes, '- Bản thử nghiệm');
+
+  // Path traversal / injection tags must make zero network calls
+  for (const bad of ['../main', '2.19.0-a..b', '2.19.0-a/b', '2.19.0-a#frag']) {
+    const res = await fetchLocalizedReleaseNotes({
+      version: bad,
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { throw new Error('Should not fetch for unsafe tag: ' + bad); }
+    });
+    assert.equal(res, '');
+  }
+
+  // Untrusted finalUrl must drain response body before returning empty
+  let cancelled = false;
+  const untrusted = await fetchLocalizedReleaseNotes({
+    version: '2.19.0',
+    language: 'vi',
+    project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+    fetcher: async () => ({
+      ok: true,
+      url: 'https://evil.example/docs/README_VI.md',
+      body: { cancel: async () => { cancelled = true; } }
+    })
+  });
+  assert.equal(untrusted, '');
+  assert.equal(cancelled, true, 'must drain body when finalUrl host validation fails');
+});
+
+test('checkForUpdates and createUpdateCheckStore fetch, cache, negatively cache misses with TTL, and dedupe inflight localized notes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-update-localize-'));
+  try {
+    const releasePayload = {
+      tag_name: 'v2.18.0',
+      body: '## 中文更新说明\n- 新增子智能体\n\n---\n\n## English Release Notes\n- Added Subagents',
+      assets: []
+    };
+    const guidePayload = '## Lịch sử phiên bản\n\n### v2.18.0\n- **Tác nhân phụ**: Hỗ trợ đầy đủ Tiếng Việt.\n\n### v2.17.3\n- Bản cũ';
+
+    let guideHits = 0;
+    const okResult = await checkForUpdates({
+      currentVersion: '2.17.3',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async url => {
+        if (url === 'https://api.github.com/repos/WhiteBr1ck/agy-powertools/releases/latest') {
+          return new Response(JSON.stringify(releasePayload), { status: 200 });
+        }
+        if (url === 'https://raw.githubusercontent.com/WhiteBr1ck/agy-powertools/v2.18.0/docs/README_VI.md') {
+          guideHits++;
+          return new Response(guidePayload, { status: 200 });
+        }
+        throw new Error('Unexpected URL: ' + url);
+      }
+    });
+    assert.equal(guideHits, 1);
+    assert.equal(okResult.status, 'available');
+    assert.match(okResult.localizedNotes?.vi || '', /Tác nhân phụ/);
+
+    // 404 from raw.githubusercontent.com must fail-open and still return available update
+    const failOpen = await checkForUpdates({
+      currentVersion: '2.17.3',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async url => {
+        if (url.startsWith('https://api.github.com/')) return new Response(JSON.stringify(releasePayload), { status: 200 });
+        return new Response('Not found', { status: 404 });
+      }
+    });
+    assert.equal(failOpen.status, 'available');
+    assert.equal(failOpen.localizedNotes, undefined);
+
+    // Store caches localizedNotes, negatively caches misses with TTL, and dedupes concurrent requests
+    let clock = 1_800_000_000_000;
+    let storeFetches = 0;
+    const store = createUpdateCheckStore(dir, { now: () => clock, localizedMissTtlMs: 600_000 });
+    store.recordResult({
+      status: 'available',
+      version: '2.18.0',
+      releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.18.0',
+      notes: releasePayload.body,
+      canInstall: true
+    }, { currentVersion: '2.17.3' });
+
+    // 1. Concurrent localizeNotes calls share one in-flight fetch
+    let releaseDeferred;
+    const inflightPromise = new Promise(r => { releaseDeferred = r; });
+    const reqA = store.localizeNotes({
+      version: '2.18.0',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => {
+        storeFetches++;
+        await inflightPromise;
+        return new Response(guidePayload, { status: 200 });
+      }
+    });
+    const reqB = store.localizeNotes({
+      version: '2.18.0',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { throw new Error('Concurrent call must share inflight promise'); }
+    });
+    releaseDeferred();
+    const [fetchedA, fetchedB] = await Promise.all([reqA, reqB]);
+    assert.equal(storeFetches, 1);
+    assert.match(fetchedA.notes, /Tác nhân phụ/);
+    assert.equal(fetchedB.notes, fetchedA.notes);
+
+    // 2. Subsequent call serves persisted cache without hitting network
+    const cached = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'vi',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { throw new Error('Should use cached localizedNotes'); }
+    });
+    assert.equal(cached.notes, fetchedA.notes);
+    assert.match(store.snapshot('2.17.3').localizedNotes?.vi || '', /Tác nhân phụ/);
+
+    // 3. 404 miss is negatively cached for TTL, then retried once TTL expires
+    let frFetches = 0;
+    const frMiss1 = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'fr',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { frFetches++; return new Response('Not found', { status: 404 }); }
+    });
+    assert.equal(frMiss1.notes, '');
+    assert.equal(frFetches, 1);
+
+    clock += 60_000;
+    const frMissCached = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'fr',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { frFetches++; return new Response('### v2.18.0\n- Français', { status: 200 }); }
+    });
+    assert.equal(frMissCached.notes, '');
+    assert.equal(frFetches, 1, 'must respect negative cache within TTL');
+
+    clock += 600_000;
+    const frAfterTtl = await store.localizeNotes({
+      version: '2.18.0',
+      language: 'fr',
+      project: { githubUrl: 'https://github.com/WhiteBr1ck/agy-powertools' },
+      fetcher: async () => { frFetches++; return new Response('### v2.18.0\n- Français', { status: 200 }); }
+    });
+    assert.equal(frAfterTtl.notes, '- Français');
+    assert.equal(frFetches, 2, 'must retry after negative cache TTL expires');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('an update rolls back when the renderer is healthy but the candidate sidecar exits', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-rollback-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  mkdirSync(dirname(paths.config), { recursive: true });
+  atomicJson(paths.config, { plugins: {} });
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const previous = collectPackage(root);
+  await installPlugin({ home, bundle: previous, stop: async () => {} });
+
+  const candidate = structuredClone(previous);
+  candidate.version = '9.9.9';
+  for (const file of candidate.files) {
+    if (!['package.json', 'package-lock.json', 'plugin.json', 'sidecars/inspector/sidecar.json', 'lib/native-client.js', 'lib/native-ui.js'].includes(file.path)) continue;
+    const source = Buffer.from(file.data, 'base64').toString('utf8');
+    const bytes = Buffer.from(source.replaceAll(previous.version, candidate.version));
+    file.data = bytes.toString('base64');
+    file.sha256 = sha256(bytes);
+  }
+  const bytes = encodePackage(candidate);
+  const job = join(paths.data, 'jobs', 'renderer-rollback');
+  mkdirSync(job, { recursive: true });
+  const runtime = join(paths.data, 'runtime');
+  const pid = process.pid + 1;
+  let sidecarAlive = true;
+  const probe = t.mock.method(process, 'kill', (checkedPid, signal) => {
+    assert.equal(checkedPid, pid);
+    assert.equal(signal, 0);
+    if (!sidecarAlive) throw Object.assign(new Error('Sidecar exited'), { code: 'ESRCH' });
+    return true;
+  });
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, 'http://127.0.0.1:45679/health');
+    throw new DOMException('Test health timeout', 'TimeoutError');
+  });
+  const verifyRenderer = t.mock.fn(async () => {
+    assert.equal(probe.mock.callCount(), 1);
+    await Promise.resolve();
+    sidecarAlive = false;
+    return { id: 'agy-powertools', version: candidate.version, healthy: true, verification: 'renderer' };
+  });
+  const plan = {
+    format: 1, home, job, version: candidate.version,
+    asset: {
+      name: releaseName(candidate.version), sha256: sha256(bytes),
+      url: 'https://github.com/test/project/releases/download/v9.9.9/package.bundle.gz'
+    }
+  };
+  await assert.rejects(runUpdateJob(plan, {
+    fetcher: async () => new Response(bytes),
+    verify: async ({ paths: activePaths, version }) => {
+      assert.equal(JSON.parse(readFileSync(join(activePaths.installed, 'plugin.json'), 'utf8')).version, candidate.version);
+      mkdirSync(runtime, { recursive: true });
+      writeFileSync(join(runtime, `${pid}-aced.json`), JSON.stringify({ id: 'agy-powertools', version, port: 45679, token: 'a'.repeat(48) }));
+      return waitForRuntime(runtime, version, { timeout: 150, verifyRenderer });
+    }
+  }), error => error.rolledBack === true && /新版本未能正常启动/.test(error.message));
+  assert.equal(verifyRenderer.mock.callCount(), 1);
+  assert.equal((await updateStatus(home)).status, 'rolled-back');
+  assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, previous.version);
+  assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+  assert.equal(existsSync(job), false);
+});
+
+test('createUpdateCheckStore clears localized release-notes miss cache when recordResult supplies localizedNotes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-update-miss-clear-'));
+  try {
+    let clock = 1_796_100_000_000;
+    let fetchCount = 0;
+    const fetcher = async () => {
+      fetchCount++;
+      return new Response('', { status: 404 });
+    };
+    const store = createUpdateCheckStore(dir, {
+      now: () => clock,
+      localizedMissTtlMs: 60_000
+    });
+
+    // Seed an available release without Japanese notes
+    store.recordResult({
+      status: 'available',
+      version: '2.19.4',
+      channel: 'stable',
+      releaseUrl: 'https://github.com/owner/repo/releases/tag/v2.19.4',
+      notes: 'English notes',
+      canInstall: true
+    }, { currentVersion: '2.19.3' });
+
+    // First localizeNotes call misses (404) and populates miss cache
+    const miss1 = await store.localizeNotes({ version: '2.19.4', language: 'ja', channel: 'stable', fetcher });
+    assert.equal(miss1.notes, '');
+    assert.equal(fetchCount, 1);
+
+    // Second call within TTL hits miss cache without re-fetching
+    const miss2 = await store.localizeNotes({ version: '2.19.4', language: 'ja', channel: 'stable', fetcher });
+    assert.equal(miss2.notes, '');
+    assert.equal(fetchCount, 1);
+
+    // recordResult with Japanese notes must clear the miss entry for stable:2.19.4:ja
+    store.recordResult({
+      status: 'available',
+      version: '2.19.4',
+      channel: 'stable',
+      releaseUrl: 'https://github.com/owner/repo/releases/tag/v2.19.4',
+      notes: 'English notes',
+      localizedNotes: { ja: '日本語リリースノート' },
+      canInstall: true
+    }, { currentVersion: '2.19.3' });
+
+    // Remove persisted localizedNotes from disk to verify the in-memory miss cache was actually cleared
+    const persisted = JSON.parse(readFileSync(join(dir, 'update-check.json'), 'utf8'));
+    delete persisted.latest.localizedNotes;
+    writeFileSync(join(dir, 'update-check.json'), JSON.stringify(persisted));
+
+    const retry = await store.localizeNotes({ version: '2.19.4', language: 'ja', channel: 'stable', fetcher });
+    assert.equal(retry.notes, '');
+    assert.equal(fetchCount, 2, 'miss cache entry must have been cleared by recordResult');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+function workerFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-worker-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  const job = join(paths.data, 'jobs', 'test');
+  const planPath = join(job, 'plan.json');
+  const plan = { home, expectedRoot: paths.root, job, lockNonce: 'nonce' };
+  atomicJson(planPath, plan);
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+  return { home, paths, planPath, plan, job };
+}
+
+test('Windows update delegates to desktop Explorer, checks broker ancestry and waits for the matching ready file', async t => {
+  const { home, planPath, job, plan } = workerFixture(t);
+  const spawnProcess = (command, args, options) => {
+    assert.match(command, /powershell\.exe$/i);
+    assert.equal(options.windowsHide, true);
+    const delegate = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    assert.match(delegate, /FindWindowSW[\s\S]*Document\.Application\.ShellExecute/);
+    const encoded = delegate.match(/-EncodedCommand ([A-Za-z0-9+/=]+)/)[1];
+    const broker = Buffer.from(encoded, 'base64').toString('utf16le');
+    assert.match(broker, /ParentProcessId[\s\S]*throw 'Windows update broker was not created by desktop Explorer'[\s\S]*Start-Process/);
+    assert.match(broker, /WaitForExit\(\)[\s\S]*--recover/);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('exit', 0));
+    return child;
+  };
+  const launch = () => launchWindowsUpdateWorker(join(job, 'worker.mjs'), planPath, home, { spawnProcess, timeoutMs: 200 });
+  atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: 'stale-job' });
+  await assert.rejects(launch(), /启动确认超时/);
+  const active = launch();
+  atomicJson(join(job, 'worker-ready.json'), { pid: 1234, nonce: plan.lockNonce });
+  assert.equal(await active, 1234);
+});
+
+test('Windows Explorer worker runs outside the launching process Job Object', { skip: process.platform !== 'win32' }, async t => {
+  const { home, planPath, job, paths, plan } = workerFixture(t);
+  const managerUrl = new URL('../lib/update-manager.mjs', import.meta.url).href;
+  const worker = join(job, 'job-smoke-worker.mjs');
+  const launcher = join(job, 'job-smoke-launcher.mjs');
+  const harness = join(job, 'job-smoke.ps1');
+  writeFileSync(worker, `
+    import { readFileSync, rmSync } from 'node:fs';
+    import { awaitUpdateWorkerGrant } from ${JSON.stringify(managerUrl)};
+    const [planPath, mode] = process.argv.slice(2);
+    if (mode !== '--recover') {
+      await awaitUpdateWorkerGrant(JSON.parse(readFileSync(planPath, 'utf8')), planPath, { timeoutMs: 6000 });
+      rmSync(planPath);
+    }
+  `);
+  writeFileSync(launcher, `
+    import { launchWindowsUpdateWorker } from ${JSON.stringify(managerUrl)};
+    const pid = await launchWindowsUpdateWorker(${JSON.stringify(worker)}, ${JSON.stringify(planPath)}, ${JSON.stringify(home)});
+    console.log(pid);
+  `);
+  writeFileSync(harness, String.raw`
+param([string]$NodeExe, [string]$Launcher)
+$ErrorActionPreference = 'Stop'
+try {
+  $shell = New-Object -ComObject Shell.Application
+  if ($null -eq $shell.Windows().FindWindowSW(0, 0, 8, [ref]0, 1)) { exit 77 }
+} catch { exit 77 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpdateSmokeJob {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+  [DllImport("kernel32.dll")]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+'@
+$jobHandle = [UpdateSmokeJob]::CreateJobObject([IntPtr]::Zero, $null)
+if ($jobHandle -eq [IntPtr]::Zero) { throw 'Could not create the test Job Object' }
+try {
+  $current = Get-Process -Id $PID
+  if (-not [UpdateSmokeJob]::AssignProcessToJobObject($jobHandle, $current.Handle)) { exit 78 }
+  $workerPid = & $NodeExe $Launcher
+  if ($LASTEXITCODE -ne 0) { throw 'Update worker launch failed' }
+  $worker = Get-Process -Id ([int]$workerPid)
+  $member = $false
+  if (-not [UpdateSmokeJob]::IsProcessInJob($worker.Handle, $jobHandle, [ref]$member)) {
+    throw 'Could not query the worker Job Object membership'
+  }
+  if ($member) { throw 'Explorer worker inherited the launching Job Object' }
+  Write-Output $workerPid
+} finally {
+  [void][UpdateSmokeJob]::CloseHandle($jobHandle)
+}
+`);
+  const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness, process.execPath, launcher], {
+    encoding: 'utf8', windowsHide: true, timeout: 25000
+  });
+  if (result.status === 77) return t.skip('No interactive Explorer desktop in this session');
+  if (result.status === 78) return t.skip('The runner disallows a nested Job Object');
+  const logPath = join(paths.data, 'update-worker.log');
+  const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+  assert.equal(result.status, 0, [result.error?.message, result.stderr, log].filter(Boolean).join('\n'));
+  const workerPid = Number(result.stdout.trim());
+  assert.ok(Number.isInteger(workerPid) && workerPid > 0);
+  atomicJson(join(paths.data, 'update.lock'), { pid: workerPid, nonce: plan.lockNonce });
+  atomicJson(join(job, 'worker-grant.json'), { pid: workerPid, nonce: plan.lockNonce });
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try { process.kill(workerPid, 0); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      assert.equal(existsSync(planPath), false, 'The smoke worker must consume the grant before exiting');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('The smoke worker did not exit after the grant');
+});
+
+test('worker waits for a matching grant and checks that it owns the lock before running', async t => {
+  const { job, planPath, plan, paths } = workerFixture(t);
+  const grant = join(job, 'worker-grant.json');
+  atomicJson(grant, { pid: process.pid, nonce: 'stale-grant' });
+  await assert.rejects(awaitUpdateWorkerGrant(plan, planPath, { timeoutMs: 60 }), /启动确认超时/);
+  assert.deepEqual(JSON.parse(readFileSync(join(job, 'worker-ready.json'), 'utf8')), { nonce: plan.lockNonce, pid: process.pid });
+  atomicJson(grant, { pid: process.pid, nonce: plan.lockNonce });
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid + 1, nonce: plan.lockNonce });
+  await assert.rejects(awaitUpdateWorkerGrant(plan, planPath), /任务已失效/);
+  atomicJson(join(paths.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+  await awaitUpdateWorkerGrant(plan, planPath);
+});
+
+test('failed Windows handoff leaves the registration enabled and releases the update lock', { skip: process.platform !== 'win32' }, async t => {
+  const { home, paths } = workerFixture(t);
+  rmSync(join(paths.data, 'update.lock'));
+  const registration = { plugins: { 'agy-powertools': { enabled: true } } };
+  atomicJson(paths.config, registration);
+  const version = '2.17.1';
+  const releaseBase = `https://github.com/owner/repo/releases/download/v${version}/`;
+  const name = releaseName(version);
+  let launched = false;
+  await assert.rejects(startUpdate({
+    currentVersion: '2.16.3', expectedVersion: version, home,
+    project: { githubUrl: 'https://github.com/owner/repo' },
+    fetcher: async url => {
+      if (url.startsWith('https://api.github.com/')) return new Response('', { status: 403 });
+      if (url.endsWith('/latest')) return new Response(null, { status: 302, headers: { location: `https://github.com/owner/repo/releases/tag/v${version}` } });
+      if (url === releaseBase + name + '.sha256') return new Response(`${'b'.repeat(64)}  ${name}\n`);
+      if (url === releaseBase + name) return new Response(null, { status: 200 });
+      throw Error(`Unexpected URL: ${url}`);
+    },
+    launch: async script => {
+      launched = true;
+      // The staged worker and its complete module graph must load before it can acknowledge.
+      const result = spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true });
+      assert.equal(result.status, 1);
+      assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/);
+      return process.pid;
+    }
+  }), /worker-ready\.json/);
+  assert.equal(launched, true);
+  assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
+  assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+  assert.equal((await updateStatus(home)).status, 'failed');
+});
+
+test('status restores the prior registration and installation after the installer dies while disabled', async t => {
+  const { home, paths } = workerFixture(t);
+  const registration = { plugins: { 'agy-powertools': { enabled: true, extra: 'kept' }, other: { enabled: false } } };
+  atomicJson(paths.config, registration);
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.16.3' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.17.1', at: Date.now() });
+  const lifecycleUrl = new URL('../lib/lifecycle.mjs', import.meta.url).href;
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { installPlugin } from ${JSON.stringify(lifecycleUrl)};
+    await installPlugin({ home: ${JSON.stringify(home)}, source: ${JSON.stringify(source)},
+      recoverOnInterrupt: true, stop: () => process.exit(71) });
+  `], { encoding: 'utf8', windowsHide: true });
+  assert.equal(interrupted.status, 71, interrupted.stderr);
+  assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, false);
+  const markerPath = join(paths.data, 'install-recovery.json');
+  const { id } = JSON.parse(readFileSync(markerPath, 'utf8'));
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.equal((await updateStatus(home)).status, 'rolled-back');
+  assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
+  assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, '2.16.3');
+  assert.equal(existsSync(markerPath), false);
+  assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
 });

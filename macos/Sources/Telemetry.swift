@@ -106,10 +106,42 @@ actor Telemetry {
         return (raw, revision)
     }
 
+    func conversationPath(_ id: String) throws -> String {
+        let compact = try transcript(id)
+        for url in [compact, compact.deletingLastPathComponent().appendingPathComponent("transcript_full.jsonl")] {
+            if fileManager.fileExists(atPath: url.path) { return url.path }
+        }
+        return compact.deletingLastPathComponent().path
+    }
+
+    func exportSnapshot(_ id: String) throws -> Object {
+        var (raw, _) = try snapshot(id, includeSessions: false)
+        let full = try transcript(id).deletingLastPathComponent().appendingPathComponent("transcript_full.jsonl")
+        if fileManager.fileExists(atPath: full.path) {
+            let fullSteps = try lines(full)
+            let compact = objects(raw["steps"])
+            if compact.isEmpty { raw["steps"] = fullSteps }
+            else {
+                var byIndex: [Int: Object] = [:]
+                for step in fullSteps { byIndex[integer(step["step_index"])] = step }
+                raw["steps"] = compact.map { step -> Object in
+                    guard !(step["truncated_fields"] as? [String] ?? []).isEmpty,
+                          let fullStep = byIndex[integer(step["step_index"])] else { return step }
+                    var hydrated = step
+                    for key in ["content", "thinking", "thought", "thoughts"] {
+                        if let value = fullStep[key] { hydrated[key] = value }
+                    }
+                    return hydrated
+                }
+            }
+        }
+        return raw
+    }
+
     private func serialize(_ db: DatabaseSnapshot) -> Object {
         ["generations": db.generations, "times": Dictionary(uniqueKeysWithValues: db.times.map { (String($0.key), $0.value) }),
          "checkpointSteps": db.checkpointSteps, "latestCheckpoint": db.latestCheckpoint.isEmpty ? null : db.latestCheckpoint as Any,
-         "checkpointRequests": db.checkpointRequests]
+         "checkpointRequests": db.checkpointRequests, "workspace": db.workspace.isEmpty ? null : db.workspace as Any]
     }
 
     func dashboard(force: Bool = false) throws -> Object {
@@ -131,12 +163,12 @@ actor Telemetry {
                 activeCaches.insert(cacheURL.lastPathComponent)
                 let revision = stamp(url) + "|" + stamp(URL(fileURLWithPath: url.path + "-wal"))
                 let events: [Object]
-                if !force, fileManager.fileExists(atPath: cacheURL.path), let cached = try? readObject(cacheURL), integer(cached["version"]) == 1, text(cached["stamp"]) == revision {
+                if !force, fileManager.fileExists(atPath: cacheURL.path), let cached = try? readObject(cacheURL), integer(cached["version"]) == 2, text(cached["stamp"]) == revision {
                     events = objects(cached["events"])
                 } else {
                     do {
                         events = Self.events(try DatabaseReader.read(url), conversationID: id)
-                        try writeObject(["version": 1, "stamp": revision, "events": events], to: cacheURL)
+                        try writeObject(["version": 2, "stamp": revision, "events": events], to: cacheURL)
                     } catch {
                         log("Skipping unreadable database \(url.lastPathComponent): \(error.localizedDescription)")
                         continue
@@ -161,7 +193,7 @@ actor Telemetry {
 
     static func events(_ db: DatabaseSnapshot, conversationID: String) -> [Object] {
         var rows: [Object] = []
-        let filtered = db.generations.filter { !text($0["modelName"]).isEmpty || !text($0["error"]).isEmpty || number($0["outputTokens"]) > 0 }
+        let filtered = db.generations.filter { !text($0["modelName"]).isEmpty || !text($0["error"]).isEmpty || number($0["outputTokens"]) > 0 || number($0["inputTokens"]) > 0 || number($0["cacheReadTokens"]) > 0 }
         let knownExecutionEnum = filtered.first(where: { number($0["executionModelEnum"]) > 0 }).map { number($0["executionModelEnum"]) } ?? 0
         for item in filtered {
             let indices = item["stepIndices"] as? [Int] ?? []
@@ -171,8 +203,16 @@ actor Telemetry {
                 event["role"] = number(item["modelEnum"]) == knownExecutionEnum ? "execution" : "planner"
             }
             event["stepIndex"] = indices.min().map { $0 as Any } ?? null
-            event["id"] = text(item["requestId"]).isEmpty ? "\(text(item["executionId"])):\(integer(item["index"])):\(created):\(text(item["modelName"]))" : text(item["requestId"])
+            event["id"] = text(item["requestId"]).isEmpty ? "\(conversationID):\(text(item["executionId"])):\(integer(item["index"])):\(created):\(text(item["modelName"]))" : text(item["requestId"])
             event["timestampMs"] = created
+            if indices.count == 1, let timing = db.times[indices[0]] {
+                let start = timing["createdMs"] as? Double ?? timing["startedMs"] as? Double
+                let visible = timing["viewableMs"] as? Double
+                let end = timing["finishedMs"] as? Double ?? timing["completedMs"] as? Double
+                if !(event["ttftMs"] is Double), let start, let visible, visible > start { event["ttftMs"] = visible - start }
+                if !(event["streamingMs"] is Double), let visible, let end, end > visible { event["streamingMs"] = end - visible }
+                if let start, let end, end > start { event["durationMs"] = end - start }
+            }
             rows.append(event)
         }
         for item in db.checkpointRequests {
@@ -192,6 +232,8 @@ actor Telemetry {
             let streamed = stream != nil && stream! >= 500 && output >= 20 && !buffered
             let tpsDuration = streamed ? stream! : duration
             event["conversationId"] = conversationID
+            event["projectName"] = text(db.workspace["name"])
+            event["projectPath"] = text(db.workspace["path"])
             event["model"] = row["modelName"]
             event["cacheHitPercent"] = input + cached > 0 ? ((cached / (input + cached) * 1000).rounded() / 10) as Any : null
             event["durationMs"] = duration > 0 ? duration as Any : null

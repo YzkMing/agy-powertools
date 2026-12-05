@@ -269,7 +269,7 @@ private actor SSHInput {
 
     private func workerPayload() throws -> Data {
         if let payload { return payload }
-        let files = ["protobuf.mjs", "database.mjs", "context.mjs", "progress.mjs", "progress-core.mjs", "dashboard.mjs",
+        let files = ["atomic-fs.mjs", "session-markdown.mjs", "protobuf.mjs", "database.mjs", "context.mjs", "progress.mjs", "progress-core.mjs", "dashboard.mjs",
                      "analytics.mjs", "request-events.mjs", "session-parser.mjs", "session-core.mjs", "transcript-search.mjs"]
         var modules: Object = [:]
         for file in files { modules["./" + file] = try Resources.string(file) }

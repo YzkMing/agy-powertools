@@ -1,8 +1,9 @@
 import Foundation
+import CryptoKit
 
 enum NativeSource {
     static let languages: Object = ["zh-CN": "简体中文", "zh-TW": "繁體中文", "en": "English", "fr": "Français",
-        "ja": "日本語", "ko": "한국어", "de": "Deutsch", "es": "Español", "ru": "Русский", "vi": "Tiếng Việt", "pt-BR": "Português (Brasil)", "tr": "Türkçe"]
+        "ja": "日本語", "ko": "한국어", "de": "Deutsch", "es": "Español", "ru": "Русский", "vi": "Tiếng Việt", "pt-BR": "Português (Brasil)", "tr": "Türkçe", "th": "ไทย"]
 
     static func locale(_ language: String) throws -> Any {
         guard languages[language] != nil else { throw HostError("Unsupported language") }
@@ -84,6 +85,15 @@ enum NativeSource {
         }
     }
 
+    static func customCSS(paths: Paths) throws -> String {
+        let url = paths.data.appendingPathComponent("custom.css")
+        guard fileManager.fileExists(atPath: url.path) else { return "" }
+        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 256 * 1024 else {
+            throw HostError("Custom CSS exceeds 256 KB")
+        }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
     static func declarations(_ source: String) throws -> [String] {
         let regex = try NSRegularExpression(pattern: "(?:\\b(?:var|const|let)\\s+|[,;])([A-Za-z_$][\\w$]*)\\s*=")
         let ns = source as NSString
@@ -92,23 +102,32 @@ enum NativeSource {
         return names.sorted()
     }
 
-    static func build(origin: String, names: [String], paths: Paths, settings: Settings, fxRate: Double, isRemote: Bool = false, sshHost: String = "") throws -> String {
+    static func build(origin: String, names: [String], paths: Paths, settings: Settings, fxRate: Double, fxRates: Object = [:], isRemote: Bool = false, sshHost: String = "") throws -> String {
         let current = settings.value, language = text(current["language"])
-        let aliases = "B,HC,IC,JC,KC,GC,Uy,XP,UP,TP,VP,dq,k0,Sy,kT,lT,mT,nT,um,HU,I,tc,Wb,IJ,LN,VD,Wz,YF,MUa,Gy,Shd,createProjectMsg"
-        let scripts = try ["native-ssh-paste.mjs", "native-sidebar-drop.mjs", "native-composer-drop.mjs", "native-client.js", "native-i18n.js",
+        let aliases = "B,HC,IC,JC,KC,GC,Uy,XP,UP,TP,VP,dq,k0,Sy,kT,lT,mT,nT,um,HU,I,tc,Wb,IJ,LN,VD,Wz,YF,MUa,Gy,Shd,createProjectMsg,convActions"
+        let scripts = try ["native-ssh-paste.mjs", "native-sidebar-drop.mjs", "native-composer-drop.mjs", "native-auto-allow.mjs", "native-client.js", "native-i18n.js",
                            "calendar-vendor.js", "native-fonts.js", "native-panels.js", "native-sidebar-monitor.js", "native-ui.js"].map { name in
             try Resources.script(name)
-                .replacingOccurrences(of: "const version = '2.17.3';", with: "const version = '\(version)';")
-                .replacingOccurrences(of: "const version='2.17.3';", with: "const version='\(version)';")
+                .replacingOccurrences(of: "const version = '2.19.16';", with: "const version = '\(version)';")
+                .replacingOccurrences(of: "const version='2.19.16';", with: "const version='\(version)';")
         }.joined(separator: "\n")
+        let calculationSources = try ["dashboard.mjs", "cache.mjs", "account-helpers.mjs", "context.mjs", "progress-core.mjs", "request-events.mjs", "session-core.mjs", "pricing-core.mjs", "subagents.mjs", "session-pricing.mjs", "session-markdown.mjs", "native-bindings.js", "presentation.js"].map(Resources.string).joined(separator: "\n")
+        let bundleHash = SHA256.hash(data: Data((version + scripts + calculationSources).utf8)).map { String(format: "%02x", $0) }.joined()
+        let css = try customCSS(paths: paths)
         return """
-        if(location.origin===\(try json(origin))&&window===window.top&&(globalThis.__agyPowertools?.version!==\(try json(version))||globalThis.__agyPowertools?.status?.healthy===false)&&!globalThis.__agyNativeBootPending){
+        if(location.origin===\(try json(origin))&&window===window.top&&(globalThis.__agyPowertools?.version!==\(try json(version))||globalThis.__agyPowertools?.bundleHash!==\(try json(bundleHash))||globalThis.__agyPowertools?.status?.healthy===false)&&!globalThis.__agyNativeBootPending){
+          globalThis.__agyBundleHash=\(try json(bundleHash));
+          globalThis.__agyCustomCss=\(try json(css));
+          globalThis.__agyCustomCssRevision=0;
+          globalThis.__agyPasteFileMaxBytes=33554432;
           globalThis.__agyDefaultSettings=\(try json(settings.defaults));
           globalThis.__agyInitialSettings=\(try json(current));
-          globalThis.__agyHostCapabilities={host:'swift',beta:false,sshSync:true,nativeUpdates:false,lazyDashboard:true};
+          globalThis.__agyHostCapabilities={host:'swift',beta:false,sshSync:true,nativeUpdates:false,lazyDashboard:true,externalSubagents:false,sharedQuotaPool:false,codexQuota:false};
           globalThis.__agyIsRemoteSsh=\(isRemote ? "true" : "false");
           globalThis.__agyRemoteHost=\(try json(sshHost));
           globalThis.__agyFxRate=\(fxRate);
+          globalThis.__agyFxRates=\(try json(fxRates));
+          globalThis.__agyCurrencyMeta=\(try json(readObject(Resources.url("currencies.json"))));
           globalThis.__agyLanguages=\(try json(languages));
           globalThis.__agyLocalePack=\(try json(locale(language)));
           globalThis.__agyCustomI18n=\(try json(custom(paths: paths, language: language)));
@@ -120,15 +139,19 @@ enum NativeSource {
           \(try Resources.script("account-helpers.mjs"))
           \(try Resources.script("zh-tw.mjs"))
           globalThis.__agyToZhTw=toZhTw;
-          globalThis.__agyDashboard={modelIdentity,timestampToMs,resolveWeeklyQuotaWindow,dateRange,summarizeRequests,subscriptionIdentity,cacheObservation,distributionModels,summarizeDevices,distributionDevices,annotateCacheAnomalies,isBufferedTailFlush,resolveRequestSpeed,robustPeakTps};
-          globalThis.__agyAccounts={quotaGroupMeta,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate};
+          globalThis.__agyDashboard={modelIdentity,timestampToMs,resolveWeeklyQuotaWindow,dateRange,summarizeRequests,subscriptionIdentity,cacheObservation,distributionModels,summarizeDevices,distributionDevices,projectIdentity,summarizeProjects,distributionProjects,annotateCacheAnomalies,isBufferedTailFlush,resolveRequestSpeed,robustPeakTps};
+          globalThis.__agyAccounts={resolveCurrentAccount,quotaGroupMeta,resolveModelQuotaGroup,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate};
           })();
           (()=>{
           \(try Resources.script("remote-path.mjs"))
           globalThis.__agyResolveRemotePath=resolveRemotePosixPath;
           })();
           (()=>{
-          \(try ["dashboard.mjs", "context.mjs", "progress-core.mjs", "request-events.mjs", "session-core.mjs", "pricing-core.mjs", "subagents.mjs"].map(Resources.script).joined(separator: "\n"))
+          \(try ["dashboard.mjs", "context.mjs", "progress-core.mjs", "request-events.mjs", "session-core.mjs", "pricing-core.mjs", "subagents.mjs", "session-pricing.mjs"].map(Resources.script).joined(separator: "\n"))
+          (()=>{
+          \(try Resources.script("session-markdown.mjs"))
+          globalThis.__agyFormatMarkdown={formatConversationMarkdown,buildExportFilename};
+          })();
           \(try Resources.string("presentation.js"))
           })();
           \(try Resources.string("native-bindings.js"))

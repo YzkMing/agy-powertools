@@ -4,7 +4,7 @@ import Darwin
 typealias Object = [String: Any]
 let fileManager = FileManager.default
 let null = NSNull()
-let version = "2.17.3-macos.1"
+let version = "2.19.16-macos.1"
 
 struct HostError: LocalizedError {
     let message: String

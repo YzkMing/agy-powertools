@@ -6,15 +6,17 @@ final class Settings {
     let defaults: Object
     private(set) var value: Object
     private static let enums: [String: [String]] = [
-        "language": ["zh-CN", "zh-TW", "en", "fr", "ja", "ko", "de", "es", "ru", "vi", "pt-BR", "tr"],
+        "language": ["zh-CN", "zh-TW", "en", "fr", "ja", "ko", "de", "es", "ru", "vi", "pt-BR", "tr", "th"],
         "overviewRange": ["weeklyQuota", "today", "24h", "yesterday", "week", "month", "30d", "all"],
-        "pricingMode": ["standard", "promo"], "tokenUnit": ["compact", "zh"], "currency": ["USD", "CNY"],
+        "pricingMode": ["standard", "promo"], "tokenUnit": ["compact", "zh"], "currency": ["USD", "CNY", "HKD", "TWD", "EUR", "GBP", "JPY", "KRW", "THB", "SGD", "CAD", "AUD", "BRL", "TRY", "VND", "RUB"],
         "userBubblePreset": ["accent", "slate", "ocean", "sage", "sand", "plum", "custom"],
         "composerIndicatorTone": ["semantic", "muted"], "composerQuotaWindow": ["auto", "5h", "weekly", "both"],
         "composerQuotaHaloWindow": ["auto", "5h", "weekly"], "composerQuotaHaloTone": ["semantic", "monochrome"],
         "composerWorkingBeamPalette": ["gemini", "aurora", "colorful", "neon", "accent", "quota"],
         "sidebarRunningBeamPalette": ["sync", "gemini", "aurora", "colorful", "neon", "accent"],
         "sidebarRunningBeamStyle": ["sweep", "pulse-inner", "pulse-outside"],
+        "autoAllowScope": ["once", "session"],
+        "autoSwitchQuotaGroup": ["any", "active", "gemini", "claude"],
         "accountViewMode": ["list", "card"], "accountQuotaWindow": ["5h", "weekly"]
     ]
 
@@ -78,7 +80,7 @@ final class Settings {
 
     func export() -> Object {
         var portable = value
-        for key in ["enabled", "multiAccount", "autoSwitchAccount", "syncEnabled", "syncDir", "syncDeviceName", "syncSshHosts", "macAutoRelaunch", "autoCheckUpdates", "autoInstallUpdates"] { portable.removeValue(forKey: key) }
+        for key in ["enabled", "multiAccount", "autoSwitchAccount", "autoSwitchQuotaGroup", "autoAllow", "syncEnabled", "syncDir", "syncDeviceName", "syncSshHosts", "macAutoRelaunch", "autoCheckUpdates", "autoInstallUpdates"] { portable.removeValue(forKey: key) }
         var stripped = false
         if var url = URLComponents(string: text(portable["proxyUrl"])) {
             stripped = url.user != nil || url.password != nil
