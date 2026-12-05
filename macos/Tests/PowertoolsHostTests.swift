@@ -131,10 +131,10 @@ final class PowertoolsHostTests: XCTestCase {
         }
     }
 
-    // MARK: - 1. NativeSource & All 12 Locale Packs
+    // MARK: - 1. NativeSource & Locale Packs
 
     func testAllSupportedLocalesLoadCleanly() throws {
-        let supported = ["zh-CN", "zh-TW", "en", "fr", "ja", "ko", "de", "es", "ru", "vi", "pt-BR", "tr"]
+        let supported = ["zh-CN", "zh-TW", "en", "fr", "ja", "ko", "de", "es", "ru", "vi", "pt-BR", "tr", "th"]
         for lang in supported {
             let loaded = try NativeSource.locale(lang)
             if ["zh-CN", "zh-TW", "en"].contains(lang) {
@@ -175,6 +175,67 @@ final class PowertoolsHostTests: XCTestCase {
         let bundle = try NativeSource.build(origin: "https://localhost:1234", names: names, paths: paths, settings: settings, fxRate: 7.1)
         XCTAssertTrue(bundle.contains("globalThis.__agyHostCapabilities={host:'swift'"))
         XCTAssertTrue(bundle.contains("globalThis.__agyNativeReceive"))
+    }
+
+    func testNativeBundleExecutesSessionAndMarkdownPresentation() throws {
+        let paths = try makePaths()
+        let settings = try Settings(paths: paths)
+        let source = try NativeSource.build(origin: "https://localhost:1234", names: [], paths: paths, settings: settings, fxRate: 7.1)
+        let script = """
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const replies = new Map();
+        const window = {}; window.top = window;
+        const context = vm.createContext({
+          window, location: {origin: 'https://localhost:1234'}, document: {}, setTimeout() {},
+          __agyPowertoolsNativeHost() {}, __agyPowertoolsReceive(id, reply) {replies.set(id, reply);}
+        });
+        vm.runInContext(\(try json(source)), context);
+        const snapshot = {conversationId: 'fixture', steps: [
+          {step_index: 0, type: 'USER_INPUT', content: 'Export example'},
+          {step_index: 1, type: 'PLANNER_RESPONSE', content: 'Visible reply', thinking: 'Reasoning detail'}
+        ]};
+        context.__agyPowertoolsHost(JSON.stringify({id: 1, method: 'state'}));
+        context.__agyNativeReceive(1, {snapshot, settings: {}, fxRate: 7.1, stateRev: 'rev'});
+        assert.equal(replies.get(1).error, undefined);
+        assert.equal(replies.get(1).turns[0].prompt, 'Export example');
+        context.__agyPowertoolsHost(JSON.stringify({id: 2, method: 'session.exportMarkdown'}));
+        context.__agyNativeReceive(2, {snapshot, title: 'Example', options: {includeThinking: true}});
+        const exported = replies.get(2);
+        assert.equal(exported.error, undefined);
+        assert.equal(exported.ok, true);
+        assert.match(exported.markdown, /Visible reply/);
+        assert.match(exported.markdown, /Reasoning detail/);
+        assert.match(exported.filename, /^Example-.*[.]md$/);
+        """
+        let url = tempRoot.appendingPathComponent("native-bundle-test.cjs")
+        try script.write(to: url, atomically: true, encoding: .utf8)
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", url.path]
+        process.standardOutput = output; process.standardError = output
+        try process.run()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: result, as: UTF8.self))
+    }
+
+    func testMarkdownSnapshotHydratesTruncatedContent() async throws {
+        let paths = try makePaths()
+        let logs = paths.appData.appendingPathComponent("brain/export-example/.system_generated/logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let compact: [Object] = [["step_index": 0, "type": "USER_INPUT", "content": "Short", "truncated_fields": ["content"]],
+                                 ["step_index": 1, "type": "PLANNER_RESPONSE", "content": "Reply"]]
+        let full: [Object] = [["step_index": 0, "type": "USER_INPUT", "content": "Complete prompt"]]
+        for (name, steps) in [("transcript.jsonl", compact), ("transcript_full.jsonl", full)] {
+            let data = try steps.map { try json($0) }.joined(separator: "\n") + "\n"
+            try data.write(to: logs.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let telemetry = Telemetry(paths: paths)
+        let exported = try await telemetry.exportSnapshot("export-example")
+        XCTAssertEqual(text(objects(exported["steps"]).first?["content"]), "Complete prompt")
+        let ordinary = try await telemetry.snapshot("export-example", includeSessions: false).0
+        XCTAssertEqual(text(objects(ordinary["steps"]).first?["content"]), "Short")
     }
 
     // MARK: - 2. Settings Validation & Export/Import
