@@ -72,9 +72,13 @@ struct Paths {
 
 enum Resources {
     static func url(_ name: String) throws -> URL {
-        for candidate in [Bundle.module.resourceURL?.appendingPathComponent(name),
-                          Bundle.module.resourceURL?.appendingPathComponent("Resources/\(name)")] {
-            if let candidate, fileManager.fileExists(atPath: candidate.path) { return candidate }
+        // SwiftPM copies scripts to the bundle root; Xcode uses Contents/Resources.
+        // A copied Resources directory can make Foundation resolve resourceURL inside it.
+        let roots = [Bundle.module.resourceURL, Bundle.module.bundleURL].compactMap { $0 }
+        for root in roots {
+            for candidate in [root.appendingPathComponent(name), root.appendingPathComponent("Resources/\(name)")] {
+                if fileManager.fileExists(atPath: candidate.path) { return candidate }
+            }
         }
         throw HostError("Missing bundled resource: \(name)")
     }
